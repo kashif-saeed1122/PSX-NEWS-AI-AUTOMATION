@@ -120,3 +120,6 @@ data/
 # Node / Cloudflare Worker tooling
 node_modules/
 .wrangler/
+
+# Unrelated embedded repo — must not be tracked (breaks Cloudflare submodule fetch)
+ai-fe-skills/
