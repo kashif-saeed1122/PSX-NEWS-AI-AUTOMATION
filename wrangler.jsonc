@@ -2,7 +2,7 @@
   // Cloudflare Worker + Container config for the PSX backend.
   // Docs: https://developers.cloudflare.com/containers/
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "psx-dashboard-api",
+  "name": "psx-news-ai-automation",
   "main": "worker/index.js",
   "compatibility_date": "2025-10-01",
 
