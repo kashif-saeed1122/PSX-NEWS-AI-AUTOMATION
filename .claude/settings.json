@@ -1,7 +1,10 @@
 {
   "permissions": {
     "allow": [
-      "Bash(python -m playwright install chromium)"
+      "Bash(python -m playwright install chromium)",
+      "PowerShell(python -c \"from crewai import LLM; help\\(LLM.__init__\\)\" 2>&1)",
+      "PowerShell(python -c \"from crewai import LLM; print\\([f for f in LLM.model_fields.keys\\(\\)]\\)\")",
+      "PowerShell(pip install bcrypt 2>&1)"
     ]
   }
 }

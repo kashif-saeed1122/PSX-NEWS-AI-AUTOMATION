@@ -27,6 +27,10 @@ DATA_DIR      = os.path.join(_PROJECT_ROOT, "backend", "data")
 HISTORY_FILE = os.path.join(DATA_DIR, "price_history.json")
 MAX_DAYS     = 90
 
+# The rolling price store now lives in Postgres (stock_prices). The local JSON
+# file is OFF by default — set WRITE_JSON_FILES=true to also mirror to disk.
+WRITE_FILES  = os.getenv("WRITE_JSON_FILES", "false").lower() == "true"
+
 
 # ── HELPERS ──────────────────────────────────────────────────────────────────
 
@@ -38,7 +42,7 @@ def _pf(v) -> float:
 
 
 def _load() -> dict:
-    if not os.path.exists(HISTORY_FILE):
+    if not WRITE_FILES or not os.path.exists(HISTORY_FILE):
         return {"last_updated": "", "stocks": {}}
     try:
         with open(HISTORY_FILE, encoding="utf-8") as f:
@@ -48,6 +52,8 @@ def _load() -> dict:
 
 
 def _save(data: dict):
+    if not WRITE_FILES:
+        return
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

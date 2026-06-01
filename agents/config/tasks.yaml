@@ -1,0 +1,43 @@
+news_analysis:
+  description: >
+    Analyse today's PSX-relevant news using the 5-step reasoning chain.
+    Use the brief loaded from agents/prompts/news_analyst.md as the
+    canonical task instruction. Inputs already deduplicated.
+  expected_output: >
+    A NewsBriefing JSON: overall_sentiment + sentiment_reasoning,
+    top_stories[] (each with reasoning_chain of 5 ReasoningStep),
+    macro_factors, sector_outlook[], shariah_market_note, key_risks[],
+    key_opportunities[].
+  agent: news_analyst
+
+sector_tech_scouting:
+  description: >
+    Rationalise the pre-computed sector ranking and the pre-scored
+    bullish + bearish shortlists. Overlay news catalysts and NCCPL
+    signals. Output the final ScoutShortlist for the Picker.
+  expected_output: >
+    A ScoutShortlist JSON: sector_ranking[], bullish_shortlist[],
+    bearish_shortlist[], scout_note.
+  agent: sector_tech_scout
+
+stock_picking:
+  description: >
+    Convert the news briefing and scout shortlist into the final
+    trading report with exactly 10 BUY + 10 AVOID for both the
+    Conventional and Shariah portfolios. Walk the 6-step reasoning
+    chain for every BUY pick.
+  expected_output: >
+    A TradingReport JSON: market_overview, conventional_portfolio
+    (10+10), shariah_portfolio (10+10), sector_rotation, macro_watch,
+    disclaimer. Each BUY pick has a reasoning_chain of 6 ReasoningStep.
+  agent: stock_picker
+
+content_writing:
+  description: >
+    Produce all four channel posts in one shot: Facebook teaser (no
+    tickers), Free WhatsApp (top picks, entry only), Paid WhatsApp
+    (full 10+10), and the long-form Comprehensive report.
+  expected_output: >
+    A ContentBundle JSON with facebook, free_whatsapp, paid_whatsapp,
+    comprehensive — each field is the finished post text.
+  agent: content_writer

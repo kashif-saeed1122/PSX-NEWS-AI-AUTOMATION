@@ -116,3 +116,7 @@ dmypy.json
 # Logs
 logs/
 data/
+
+# Node / Cloudflare Worker tooling
+node_modules/
+.wrangler/

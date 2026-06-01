@@ -1,0 +1,250 @@
+"""
+LLM provider switch + monthly usage limits for the per-request AI endpoints.
+
+- Admin picks a global default provider/model (stored in app_settings); any
+  user can be given a per-user override (users.llm_provider/llm_model).
+- OpenAI works today. Anthropic is selectable but raises a clear 503 until an
+  ANTHROPIC_API_KEY (and the `anthropic` package) are present — the import is
+  lazy so its absence never breaks OpenAI-only runs.
+- Rate limits meter two buckets per calendar month: 'deep' and 'selected'.
+  Admins are exempt.
+"""
+import os
+import json
+from datetime import datetime
+
+from fastapi import HTTPException
+
+from db.session import SessionLocal
+from db.models import AppSetting, UsageCounter
+
+
+# ── Catalog ───────────────────────────────────────────────────────
+
+PROVIDER_MODELS = {
+    "openai":    ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"],
+    "anthropic": ["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"],
+}
+
+DEFAULT_PROVIDER = "openai"
+DEFAULT_MODEL    = "gpt-4.1-mini"
+DEFAULT_CAPS     = {"deep": 10, "selected": 20}
+
+_SETTING_DEFAULT = "llm_default"
+_SETTING_CAPS    = "rate_limits"
+
+# Tiny in-process cache so we don't hit the DB on every AI call.
+_cache: dict = {}
+
+
+def is_valid_model(provider: str, model: str) -> bool:
+    return model in PROVIDER_MODELS.get((provider or "").lower(), [])
+
+
+# ── App settings (default model + caps) ───────────────────────────
+
+def _read_setting(key: str):
+    with SessionLocal() as s:
+        row = s.get(AppSetting, key)
+        return row.value if row else None
+
+
+def _write_setting(key: str, value: dict):
+    with SessionLocal() as s:
+        row = s.get(AppSetting, key)
+        if row:
+            row.value = value
+        else:
+            s.add(AppSetting(key=key, value=value))
+        s.commit()
+    _cache.pop(key, None)
+
+
+def get_default() -> dict:
+    """Global default {provider, model}. Falls back to OpenAI mini."""
+    if _SETTING_DEFAULT not in _cache:
+        val = _read_setting(_SETTING_DEFAULT) or {}
+        _cache[_SETTING_DEFAULT] = {
+            "provider": val.get("provider", DEFAULT_PROVIDER),
+            "model":    val.get("model",    DEFAULT_MODEL),
+        }
+    return _cache[_SETTING_DEFAULT]
+
+
+def set_default(provider: str, model: str) -> dict:
+    provider = (provider or "").lower()
+    if not is_valid_model(provider, model):
+        raise HTTPException(400, f"Unknown model '{model}' for provider '{provider}'.")
+    val = {"provider": provider, "model": model}
+    _write_setting(_SETTING_DEFAULT, val)
+    return val
+
+
+def get_caps() -> dict:
+    if _SETTING_CAPS not in _cache:
+        val = _read_setting(_SETTING_CAPS) or {}
+        _cache[_SETTING_CAPS] = {
+            "deep":     int(val.get("deep",     DEFAULT_CAPS["deep"])),
+            "selected": int(val.get("selected", DEFAULT_CAPS["selected"])),
+        }
+    return _cache[_SETTING_CAPS]
+
+
+def set_caps(deep: int, selected: int) -> dict:
+    val = {"deep": int(deep), "selected": int(selected)}
+    _write_setting(_SETTING_CAPS, val)
+    return val
+
+
+def resolve_llm(user) -> tuple[str, str]:
+    """(provider, model) for this user: per-user override → global default."""
+    prov = getattr(user, "llm_provider", None)
+    mdl  = getattr(user, "llm_model", None)
+    if prov and mdl and is_valid_model(prov, mdl):
+        return prov.lower(), mdl
+    d = get_default()
+    return d["provider"], d["model"]
+
+
+# ── Completions ───────────────────────────────────────────────────
+
+def _openai_client():
+    from openai import OpenAI
+    return OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+
+def _anthropic_client():
+    try:
+        import anthropic
+    except ImportError:
+        raise HTTPException(503, "Anthropic not configured — run `pip install anthropic`.")
+    key = os.getenv("ANTHROPIC_API_KEY")
+    if not key:
+        raise HTTPException(503, "Anthropic not configured — set ANTHROPIC_API_KEY in .env.")
+    return anthropic.Anthropic(api_key=key)
+
+
+def complete_json(provider: str, model: str, system: str, user: str,
+                  temperature: float = 0.15, max_tokens: int = 1500) -> tuple[dict, int]:
+    """Return (parsed_json, tokens_used)."""
+    provider = (provider or DEFAULT_PROVIDER).lower()
+
+    if provider == "openai":
+        client = _openai_client()
+        resp = client.chat.completions.create(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user",   "content": user},
+            ],
+        )
+        content = resp.choices[0].message.content
+        return json.loads(content), (resp.usage.total_tokens if resp.usage else 0)
+
+    if provider == "anthropic":
+        client = _anthropic_client()
+        msg = client.messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            system=system + "\n\nReturn ONLY valid JSON — no markdown, no prose.",
+            messages=[{"role": "user", "content": user}],
+        )
+        text = "".join(getattr(b, "text", "") for b in msg.content).strip()
+        # Be forgiving if the model wraps the JSON in stray text.
+        if not text.startswith("{"):
+            i, j = text.find("{"), text.rfind("}")
+            if i != -1 and j != -1:
+                text = text[i:j + 1]
+        tokens = (msg.usage.input_tokens + msg.usage.output_tokens) if getattr(msg, "usage", None) else 0
+        return json.loads(text), tokens
+
+    raise HTTPException(400, f"Unknown provider '{provider}'.")
+
+
+def complete_text(provider: str, model: str, system: str, user: str,
+                  temperature: float = 0.7, max_tokens: int = 600) -> str:
+    provider = (provider or DEFAULT_PROVIDER).lower()
+
+    if provider == "openai":
+        client = _openai_client()
+        resp = client.chat.completions.create(
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user",   "content": user},
+            ],
+        )
+        return resp.choices[0].message.content.strip()
+
+    if provider == "anthropic":
+        client = _anthropic_client()
+        msg = client.messages.create(
+            model=model,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            system=system,
+            messages=[{"role": "user", "content": user}],
+        )
+        return "".join(getattr(b, "text", "") for b in msg.content).strip()
+
+    raise HTTPException(400, f"Unknown provider '{provider}'.")
+
+
+# ── Rate limiting ─────────────────────────────────────────────────
+
+def _period() -> str:
+    return datetime.now().strftime("%Y-%m")
+
+
+def enforce_and_count(user, kind: str) -> None:
+    """Raise 429 if the user is at their monthly cap for `kind`, else +1.
+    Admins are exempt and never counted."""
+    if getattr(user, "is_admin", False):
+        return
+    cap = get_caps().get(kind, 0)
+    period = _period()
+    with SessionLocal() as s:
+        row = s.get(UsageCounter, (user.id, period, kind))
+        used = row.count if row else 0
+        if used >= cap:
+            raise HTTPException(
+                429,
+                f"Monthly {kind} analysis limit reached ({cap}). Resets on the 1st.",
+            )
+        if row:
+            row.count = used + 1
+        else:
+            s.add(UsageCounter(user_id=user.id, period=period, kind=kind, count=1))
+        s.commit()
+
+
+def usage_counts(user_id) -> dict:
+    """Current-month {deep, selected} used counts for one user (admin views)."""
+    period = _period()
+    out = {"deep": 0, "selected": 0}
+    with SessionLocal() as s:
+        for kind in ("deep", "selected"):
+            row = s.get(UsageCounter, (user_id, period, kind))
+            if row:
+                out[kind] = row.count
+    return out
+
+
+def usage_summary(user) -> dict:
+    """For /auth/me — used + cap per bucket; admins are unlimited."""
+    caps = get_caps()
+    counts = usage_counts(user.id)
+    admin = bool(getattr(user, "is_admin", False))
+    return {
+        kind: {
+            "used": counts[kind],
+            "cap":  None if admin else caps.get(kind, 0),
+        }
+        for kind in ("deep", "selected")
+    }

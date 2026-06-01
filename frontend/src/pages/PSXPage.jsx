@@ -4,6 +4,7 @@ import {
   AlertCircle, ArrowUpDown, CheckSquare, Square, Wand2, X, Zap
 } from 'lucide-react'
 import { api } from '../api'
+import { StarButton } from '../favorites'
 
 function pct(val) {
   if (!val) return 0
@@ -137,7 +138,7 @@ function BatchResultsPanel({ result, onClose }) {
   )
 }
 
-export default function PSXPage() {
+export default function PSXPage({ favorites, onToggleFavorite }) {
   const [data, setData]           = useState(null)
   const [loading, setLoading]     = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -321,11 +322,21 @@ export default function PSXPage() {
             </div>
             <div className="ml-auto flex items-center gap-2">
               {analyzeErr && <span className="text-xs text-red-400">{analyzeErr}</span>}
-              <button className="btn-ghost text-xs text-red-400 hover:text-red-300" onClick={() => setSelected([])}>Clear</button>
+              <button className="btn-ghost text-xs text-rust hover:text-ivory" onClick={() => setSelected([])}>Clear</button>
+              <button
+                className="btn btn-vine text-sm"
+                onClick={() => selected.length && window.dispatchEvent(new CustomEvent('psx:goto', {
+                  detail: { page: 'deepdive', symbols: [...selected] },
+                }))}
+                disabled={analyzing}
+                title="Open full Deep Dive page (charts · news · AI verdict) for the selected stocks"
+              >
+                Deep Dive → ({selected.length})
+              </button>
               <button className="btn-primary text-sm" onClick={analyzeSelected} disabled={analyzing}>
                 {analyzing
                   ? <><Loader2 className="w-4 h-4 animate-spin"/>Analyzing {selected.length} stocks…</>
-                  : <><Wand2 className="w-4 h-4"/>Analyze Selected ({selected.length})</>
+                  : <><Wand2 className="w-4 h-4"/>Quick Analyze ({selected.length})</>
                 }
               </button>
             </div>
@@ -382,6 +393,7 @@ export default function PSXPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-700 bg-slate-900/60">
+                    <th className="px-2 py-2.5 w-8" title="Favorite">★</th>
                     <th className="px-3 py-2.5 w-10">
                       <button className="text-slate-500 hover:text-slate-300 text-xs"
                         onClick={() => {
@@ -413,6 +425,11 @@ export default function PSXPage() {
                       <tr key={i}
                         className={`hover:bg-slate-700/30 transition-colors cursor-pointer ${isSel?'bg-emerald-900/15':''}`}
                         onClick={() => toggleStock(stock.SYMBOL)}>
+                        <td className="px-2 py-2 text-center" onClick={e => e.stopPropagation()}>
+                          {onToggleFavorite && (
+                            <StarButton symbol={stock.SYMBOL} favorites={favorites} onToggle={onToggleFavorite} size={15} />
+                          )}
+                        </td>
                         <td className="px-3 py-2 text-center">
                           {isSel
                             ? <CheckSquare className="w-4 h-4 text-emerald-400 mx-auto"/>

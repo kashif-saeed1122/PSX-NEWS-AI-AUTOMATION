@@ -2,41 +2,352 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ════════════════════════════════════════════════════════════════
+   EDITORIAL BRUTALISM — design system for PSX Trading Desk
+   Fonts: Fraunces (display) · Instrument Sans (UI) · JetBrains Mono (data)
+   ════════════════════════════════════════════════════════════════ */
+
+:root {
+  --ink:    #0B0A08;
+  --ash:    #1A1916;
+  --smoke:  #2A2825;
+  --mute:   #6B6960;
+  --ghost:  #A8A398;
+  --bone:   #E8E2D3;
+  --paper:  #F5F0E1;
+  --ivory:  #F8F4E8;
+  --vine:   #0E5A3A;
+  --leaf:   #2E8B57;
+  --rust:   #B8412C;
+  --ember:  #D97706;
+}
+
 @layer base {
+  * {
+    font-feature-settings: "ss01", "cv11";
+  }
+  html {
+    background: var(--ink);
+  }
   body {
-    @apply bg-slate-950 text-slate-100 antialiased;
+    background: var(--ink);
+    color: var(--ivory);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+    font-feature-settings: "ss01", "cv11", "tnum";
   }
-  ::-webkit-scrollbar {
-    @apply w-1.5 h-1.5;
+  /* Tabular numerals everywhere mono is used — prices line up. */
+  .font-mono, code, pre {
+    font-variant-numeric: tabular-nums slashed-zero;
   }
-  ::-webkit-scrollbar-track {
-    @apply bg-slate-900;
+  /* The Fraunces variable axes — pull dramatic optical-size + grade. */
+  .font-display {
+    font-variation-settings: "opsz" 144, "SOFT" 50, "WONK" 0;
+    font-feature-settings: "ss01";
+    letter-spacing: -0.04em;
   }
-  ::-webkit-scrollbar-thumb {
-    @apply bg-slate-600 rounded-full;
+
+  /* Scrollbar — barely-there, monochrome. */
+  ::-webkit-scrollbar       { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: var(--ink); }
+  ::-webkit-scrollbar-thumb { background: var(--smoke); border-radius: 0; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--mute); }
+
+  /* Native form bits — strip the chrome. */
+  input, button, select, textarea {
+    font: inherit;
+  }
+  button {
+    background: none;
+    border: none;
+    cursor: pointer;
   }
 }
 
 @layer components {
-  .card {
-    @apply bg-slate-800 border border-slate-700 rounded-xl;
+  /* ── MASTHEAD: newspaper-style banner ─────────────────────────── */
+  .masthead {
+    font-family: "Fraunces", ui-serif, Georgia, serif;
+    font-weight: 900;
+    color: var(--ivory);
+    font-size: clamp(2rem, 4vw, 3.2rem);
+    line-height: 0.9;
+    letter-spacing: -0.045em;
+    font-variation-settings: "opsz" 144, "SOFT" 30;
   }
-  .badge-bull {
-    @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-900/60 text-emerald-400 border border-emerald-700/50;
+
+  .editorial-rule {
+    border-top: 1px solid var(--smoke);
   }
-  .badge-bear {
-    @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-900/60 text-red-400 border border-red-700/50;
+  .editorial-rule-thick {
+    border-top: 2px solid var(--ivory);
   }
-  .badge-neutral {
-    @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-700 text-slate-300 border border-slate-600;
+  .editorial-rule-double {
+    border-top: 1px solid var(--smoke);
+    border-bottom: 1px solid var(--smoke);
+    padding-block: 0.5rem;
   }
-  .badge-caution {
-    @apply inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-900/60 text-amber-400 border border-amber-700/50;
+
+  /* ── LABELS: tracked-out small caps — the editorial signature ─ */
+  .eyebrow {
+    font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+    text-transform: uppercase;
+    color: var(--mute);
+    font-size: 10px;
+    letter-spacing: 0.18em;
+    font-weight: 600;
   }
+  .eyebrow-ivory { @apply eyebrow; color: var(--ivory); }
+  .eyebrow-vine  { @apply eyebrow; color: var(--vine);  }
+
+  /* ── DISPLAY NUMBER: huge serif for hero numbers ─────────────── */
+  .hero-num {
+    font-family: "Fraunces", ui-serif, Georgia, serif;
+    font-weight: 700;
+    color: var(--ivory);
+    font-size: clamp(3rem, 7vw, 6rem);
+    line-height: 0.85;
+    letter-spacing: -0.06em;
+    font-variant-numeric: tabular-nums;
+    font-variation-settings: "opsz" 144, "SOFT" 0;
+  }
+  .hero-num-up   { color: var(--leaf); }
+  .hero-num-down { color: var(--rust); }
+
+  /* ── DATA TYPOGRAPHY ────────────────────────────────────────── */
+  .ticker {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-weight: 600;
+    color: var(--ivory);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .price-up   { color: var(--leaf); }
+  .price-down { color: var(--rust); }
+  .num        { font-variant-numeric: tabular-nums; }
+
+  /* ── CARDS: no rounded pills. Sharp edges, hairline borders ─── */
+  .panel {
+    background: var(--ash);
+    border: 1px solid var(--smoke);
+  }
+  .panel-paper {
+    background: var(--paper);
+    color: var(--ink);
+  }
+  .panel-bare {
+    background: transparent;
+    border-top: 1px solid var(--smoke);
+  }
+
+  /* ── BUTTONS — hard rectangles, crisp borders, decisive states ── */
+  /* Base = a secondary OUTLINE button. Modifiers below fill it in.
+     Used as `btn` (outline) · `btn btn-primary` · `btn btn-vine` · `btn btn-danger`. */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 0.55rem 0.95rem;
+    font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    line-height: 1;
+    white-space: nowrap;
+    user-select: none;
+    border: 1px solid var(--smoke);
+    border-radius: 0;                 /* brutalist — no pills */
+    color: var(--ivory);
+    background: transparent;
+    transition: background 140ms ease, color 140ms ease,
+                border-color 140ms ease, transform 90ms ease, box-shadow 140ms ease;
+  }
+  .btn:hover    { border-color: var(--ivory); background: rgba(248, 244, 232, 0.05); }
+  .btn:active   { transform: translateY(1px); }
+  .btn:focus-visible { outline: 2px solid var(--ivory); outline-offset: 2px; }
+  .btn:disabled, .btn[disabled] {
+    opacity: 0.4;
+    cursor: not-allowed;
+    transform: none;
+    box-shadow: none;
+  }
+  .btn:disabled:hover { background: transparent; border-color: var(--smoke); }
+
+  /* PRIMARY — solid ivory, the page's main action. */
   .btn-primary {
-    @apply inline-flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-semibold rounded-lg transition-colors;
+    background: var(--ivory);
+    color: var(--ink);
+    border-color: var(--ivory);
   }
+  .btn-primary:hover {
+    background: #ffffff;
+    border-color: #ffffff;
+    transform: translateY(-1px);
+    box-shadow: 0 2px 0 0 var(--smoke);
+  }
+  .btn-primary:active { transform: translateY(0); box-shadow: none; }
+
+  /* VINE — the brand-green confirm/go action. */
+  .btn-vine {
+    background: var(--vine);
+    color: var(--ivory);
+    border-color: var(--vine);
+  }
+  .btn-vine:hover {
+    background: var(--leaf);
+    border-color: var(--leaf);
+    transform: translateY(-1px);
+    box-shadow: 0 2px 0 0 rgba(14, 90, 58, 0.5);
+  }
+  .btn-vine:active { transform: translateY(0); box-shadow: none; }
+
+  /* DANGER — destructive (cancel, revoke). Outline → fills rust on hover. */
+  .btn-danger {
+    background: transparent;
+    color: var(--rust);
+    border-color: var(--rust);
+  }
+  .btn-danger:hover { background: var(--rust); color: var(--ivory); border-color: var(--rust); }
+
+  /* GHOST — understated inline text action, no box. Use standalone. */
   .btn-ghost {
-    @apply inline-flex items-center gap-2 px-3 py-1.5 text-slate-400 hover:text-slate-100 hover:bg-slate-700 rounded-lg transition-colors text-sm;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--ghost);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid transparent;
+    border-radius: 0;
+    padding: 0.2rem 0;
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    line-height: 1.2;
+    transition: color 140ms ease, border-color 140ms ease;
+  }
+  .btn-ghost:hover { color: var(--ivory); border-bottom-color: var(--ivory); }
+  .btn-ghost:focus-visible { outline: 2px solid var(--ivory); outline-offset: 3px; }
+  .btn-ghost:disabled, .btn-ghost[disabled] { opacity: 0.4; cursor: not-allowed; }
+
+  /* ── INPUT — bottom-rule only, like a paper form ─────────────── */
+  .field {
+    width: 100%;
+    background: transparent;
+    color: var(--ivory);
+    font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+    border: 0;
+    border-bottom: 1px solid var(--smoke);
+    padding: 0.6rem 0;
+    outline: none;
+    transition: border-color 160ms;
+  }
+  .field:focus {
+    border-bottom-color: var(--ivory);
+  }
+  .field::placeholder { color: var(--mute); }
+
+  .field-label {
+    @apply eyebrow;
+    display: block;
+    margin-bottom: 0.4rem;
+  }
+
+  /* ── BIAS BADGES — flat, monochrome with a coloured rule ─────── */
+  .bias {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    text-transform: uppercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 11px;
+    letter-spacing: 0.16em;
+    padding: 0.3rem 0;
+  }
+  .bias::before {
+    content: '';
+    width: 28px;
+    height: 2px;
+    background: currentColor;
+    display: inline-block;
+  }
+  .bias-bull    { color: var(--leaf); }
+  .bias-bear    { color: var(--rust); }
+  .bias-neutral { color: var(--ghost); }
+  .bias-caution { color: var(--ember); }
+
+  /* ── DOT / STATUS ────────────────────────────────────────────── */
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 0;        /* square — brutalist */
+    display: inline-block;
+  }
+  .dot-on  { background: var(--leaf); }
+  .dot-off { background: var(--rust); }
+
+  /* ── DATA TABLE ──────────────────────────────────────────────── */
+  .data-table {
+    width: 100%;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 12px;
+    border-collapse: collapse;
+  }
+  .data-table th {
+    @apply eyebrow;
+    text-align: left;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--ivory);
+    background: transparent;
+  }
+  .data-table td {
+    padding: 0.55rem 0.75rem;
+    border-bottom: 1px solid var(--smoke);
+    color: var(--ivory);
+    font-variant-numeric: tabular-nums;
+  }
+  .data-table tr:hover td { background: rgba(245, 240, 225, 0.03); }
+
+  /* ── NOISE OVERLAY — the atmosphere ──────────────────────────── */
+  .noise::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9999;
+    opacity: 0.025;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   PAGE-LOAD CHOREOGRAPHY — one well-orchestrated moment.
+   ══════════════════════════════════════════════════════════════ */
+
+@keyframes editorial-rise {
+  from { opacity: 0; transform: translateY(20px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes hairline-draw {
+  from { transform: scaleX(0); }
+  to   { transform: scaleX(1); }
+}
+@keyframes ink-press {
+  0%   { opacity: 0; letter-spacing: 0.4em; filter: blur(6px); }
+  60%  { opacity: 1; filter: blur(0); }
+  100% { letter-spacing: -0.04em; }
+}
+
+.anim-rise   { animation: editorial-rise 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+.anim-rule   { animation: hairline-draw  700ms cubic-bezier(0.65, 0, 0.35, 1) both; transform-origin: left; }
+.anim-press  { animation: ink-press      900ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.delay-1     { animation-delay: 80ms; }
+.delay-2     { animation-delay: 160ms; }
+.delay-3     { animation-delay: 240ms; }
+.delay-4     { animation-delay: 320ms; }
+.delay-5     { animation-delay: 400ms; }

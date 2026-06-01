@@ -5,69 +5,613 @@ import os, sys, json, asyncio
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
+# Force UTF-8 on the server console so trace logs (which use box-drawing / arrow
+# glyphs) never raise UnicodeEncodeError on a Windows cp1252 terminal.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # project root
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))                  # backend/ dir
 
 from fastapi import FastAPI, Depends, HTTPException, Query, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.security import OAuth2PasswordRequestForm
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from jose import JWTError, jwt
 from dotenv import load_dotenv
 
 _BACKEND  = os.path.dirname(os.path.abspath(__file__))
 _ROOT     = os.path.dirname(_BACKEND)
 load_dotenv(os.path.join(_ROOT, ".env"))
 
+from backend.auth import (
+    ADMIN_PASS,
+    ADMIN_USER,
+    TIERS,
+    current_user,
+    ensure_admin_user,
+    get_user_by_email_or_phone,
+    get_user_by_id,
+    hash_password,
+    make_token,
+    require_admin,
+    require_tier,
+    verify_password,
+)
+from db.session import SessionLocal
+from db.models import Payment, Subscription, User
+from db import reads
+from db.repository import safe, save_posts
+from backend import llm
+
 app = FastAPI(title="PSX Dashboard API", version="2.0.0")
+
+# Allowed browser origins. Defaults to local dev; in production set
+# CORS_ORIGINS to your deployed frontend URL(s), comma-separated, e.g.
+#   CORS_ORIGINS=https://psx-dashboard.pages.dev,https://app.yourdomain.com
+_default_origins = "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173"
+_cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", _default_origins).split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-SECRET_KEY    = os.getenv("JWT_SECRET_KEY", "psx-dashboard-secret-2025")
-ALGORITHM     = "HS256"
-TOKEN_HOURS   = 8
-ADMIN_USER    = os.getenv("ADMIN_USERNAME", "admin")
-ADMIN_PASS    = os.getenv("ADMIN_PASSWORD", "admin123")
 DATA_DIR      = os.path.join(_BACKEND, "data")
 POSTS_DIR     = os.path.join(_ROOT, "posts")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 _pipeline_lock = False
+
+
+def _alog(msg: str = ""):
+    """Print an analysis trace line straight to the server terminal (flushed),
+    so the user can watch exactly what fed each stock's AI verdict. Defensive
+    against console encodings that can't represent every glyph."""
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        print(msg.encode("ascii", "replace").decode("ascii"), flush=True)
+
+# Seed the env admin as a PRO user on first boot. Idempotent.
+try:
+    ensure_admin_user()
+except Exception as _e:
+    print(f"[auth] could not seed admin user yet (DB may be down): {_e}")
+
+# Back-compat alias: existing endpoints use `Depends(auth)` and the User
+# return value is ignored. New endpoints use `current_user` directly.
+auth = current_user
 
 
 # ── AUTH ──────────────────────────────────────────────────────────
 
-def make_token(username: str) -> str:
-    exp = datetime.utcnow() + timedelta(hours=TOKEN_HOURS)
-    return jwt.encode({"sub": username, "exp": exp}, SECRET_KEY, algorithm=ALGORITHM)
-
-def verify_token(token: str) -> str:
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user = payload.get("sub")
-        if not user:
-            raise HTTPException(401, "Invalid token")
-        return user
-    except JWTError:
-        raise HTTPException(401, "Invalid token")
-
-def auth(token: str = Depends(oauth2_scheme)):
-    return verify_token(token)
-
 @app.post("/auth/login")
 def login(form: OAuth2PasswordRequestForm = Depends()):
-    if form.username != ADMIN_USER or form.password != ADMIN_PASS:
-        raise HTTPException(400, "Incorrect username or password")
-    return {"access_token": make_token(form.username), "token_type": "bearer", "username": form.username}
+    """Login by email OR phone (sent as `username` per OAuth2 form spec).
+
+    The bootstrap admin (ADMIN_USERNAME from .env) also works — its
+    account is auto-created in the DB as a PRO user.
+    """
+    identifier = (form.username or "").strip().lower()
+    password   = form.password or ""
+    if not identifier or not password:
+        raise HTTPException(400, "Email/phone and password required")
+
+    with SessionLocal() as session:
+        user = get_user_by_email_or_phone(session, identifier)
+        # Fall back to env-admin username if DB lookup missed
+        if not user and identifier == ADMIN_USER.lower():
+            user = get_user_by_email_or_phone(session, ADMIN_USER.lower())
+        if not user or not verify_password(password, user.password_hash or ""):
+            raise HTTPException(400, "Incorrect credentials")
+        return {
+            "access_token": make_token(user.id, user.email or user.name or "", user.tier),
+            "token_type":   "bearer",
+            "user_id":      str(user.id),
+            "email":        user.email,
+            "name":         user.name,
+            "tier":         user.tier,
+            "is_admin":     bool(user.is_admin),
+        }
+
+
+class SignupRequest(BaseModel):
+    email:    str
+    password: str
+    name:     Optional[str] = None
+    phone:    Optional[str] = None
+
+
+@app.post("/auth/signup")
+def signup(req: SignupRequest):
+    """Create a new user (defaults to FREE tier). Returns a token immediately."""
+    email = (req.email or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(400, "Enter a valid email address.")
+    if len(req.password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters.")
+    with SessionLocal() as session:
+        existing = session.query(User).filter(User.email == email).first()
+        if existing:
+            raise HTTPException(409, "An account with this email already exists.")
+        u = User(
+            id=__import__("uuid").uuid4(),
+            email=email,
+            name=(req.name or email.split("@")[0])[:128],
+            phone=(req.phone or "").strip() or None,
+            tier="free",
+            password_hash=hash_password(req.password),
+        )
+        session.add(u)
+        session.commit()
+        session.refresh(u)
+        return {
+            "access_token": make_token(u.id, u.email, u.tier),
+            "token_type":   "bearer",
+            "user_id":      str(u.id),
+            "email":        u.email,
+            "name":         u.name,
+            "tier":         u.tier,
+            "is_admin":     bool(u.is_admin),
+        }
+
 
 @app.get("/auth/me")
-def me(user: str = Depends(auth)):
-    return {"username": user}
+def me(user: User = Depends(current_user)):
+    """Return the current user with their active subscription."""
+    with SessionLocal() as session:
+        sub = (
+            session.query(Subscription)
+            .filter(Subscription.user_id == user.id, Subscription.status == "active")
+            .order_by(Subscription.expires_at.desc())
+            .first()
+        )
+    return {
+        "user_id":  str(user.id),
+        "email":    user.email,
+        "name":     user.name,
+        "phone":    user.phone,
+        "tier":     user.tier,
+        "is_admin": bool(user.is_admin),
+        "usage":    llm.usage_summary(user),
+        "subscription": {
+            "tier":       sub.tier,
+            "status":     sub.status,
+            "started_at": sub.started_at.isoformat() if sub.started_at else None,
+            "expires_at": sub.expires_at.isoformat() if sub.expires_at else None,
+        } if sub else None,
+    }
+
+
+# ── SUBSCRIPTIONS + PAYMENTS ──────────────────────────────────────
+
+@app.get("/subscriptions/tiers")
+def list_tiers():
+    """Public — anyone (even logged-out) can see the price ladder."""
+    return {"tiers": TIERS}
+
+
+@app.get("/subscriptions/me")
+def my_subscription(user: User = Depends(current_user)):
+    with SessionLocal() as session:
+        sub = (
+            session.query(Subscription)
+            .filter(Subscription.user_id == user.id)
+            .order_by(Subscription.expires_at.desc())
+            .first()
+        )
+    if not sub:
+        return {"tier": user.tier, "status": "none", "subscription": None}
+    return {
+        "tier":   user.tier,
+        "status": sub.status,
+        "subscription": {
+            "id":         str(sub.id),
+            "tier":       sub.tier,
+            "status":     sub.status,
+            "started_at": sub.started_at.isoformat() if sub.started_at else None,
+            "expires_at": sub.expires_at.isoformat() if sub.expires_at else None,
+        },
+    }
+
+
+@app.post("/subscriptions/start-trial")
+def start_trial(user: User = Depends(current_user)):
+    """Give the user a 7-day PRO trial. One-shot per user."""
+    with SessionLocal() as session:
+        already = session.query(Subscription).filter(Subscription.user_id == user.id).first()
+        if already:
+            raise HTTPException(409, "You've already used a trial or have an active subscription.")
+        now = datetime.now(timezone.utc)
+        sub = Subscription(
+            user_id=user.id,
+            tier="pro",
+            started_at=now,
+            expires_at=now + timedelta(days=7),
+            status="active",
+        )
+        u = session.query(User).filter(User.id == user.id).first()
+        u.tier = "pro"
+        session.add(sub)
+        session.commit()
+        session.refresh(sub)
+        return {
+            "tier":       u.tier,
+            "trial":      True,
+            "expires_at": sub.expires_at.isoformat(),
+            "message":    "7-day PRO trial activated. Upgrade to keep access.",
+        }
+
+
+class InitiatePaymentRequest(BaseModel):
+    tier:   str            # 'basic' | 'pro'
+    method: str            # 'jazzcash' | 'easypaisa' | 'bank' | 'card'
+    months: int = 1
+
+
+@app.post("/payments/initiate")
+def initiate_payment(req: InitiatePaymentRequest, user: User = Depends(current_user)):
+    """Create a pending payment row. The user gets instructions to pay manually
+    (mobile-wallet / bank transfer); an admin then confirms via /payments/confirm."""
+    tier_info = next((t for t in TIERS if t["id"] == req.tier.lower()), None)
+    if not tier_info or tier_info["price_pkr"] == 0:
+        raise HTTPException(400, "Invalid paid tier.")
+    if req.months < 1 or req.months > 12:
+        raise HTTPException(400, "months must be between 1 and 12.")
+    if req.method.lower() not in ("jazzcash", "easypaisa", "bank", "card"):
+        raise HTTPException(400, "Invalid payment method.")
+
+    amount = tier_info["price_pkr"] * req.months
+    txn_ref = f"PSX-{user.id.hex[:8]}-{int(datetime.now().timestamp())}"
+    with SessionLocal() as session:
+        p = Payment(
+            id=__import__("uuid").uuid4(),
+            user_id=user.id,
+            amount_pkr=amount,
+            method=req.method.lower(),
+            txn_ref=txn_ref,
+            status="pending",
+        )
+        session.add(p)
+        session.commit()
+        session.refresh(p)
+
+    # Wallet numbers come from .env so they're not hardcoded.
+    jazzcash  = os.getenv("ADMIN_JAZZCASH_NUMBER",  "").strip()
+    easypaisa = os.getenv("ADMIN_EASYPAISA_NUMBER", "").strip()
+    bank      = os.getenv("ADMIN_BANK_DETAILS",     "").strip()
+    instructions = {
+        "jazzcash":  f"Send Rs {amount:,} to JazzCash {jazzcash or '(not configured)'} — write reference: {txn_ref}",
+        "easypaisa": f"Send Rs {amount:,} to EasyPaisa {easypaisa or '(not configured)'} — write reference: {txn_ref}",
+        "bank":      f"Bank transfer Rs {amount:,} to {bank or '(not configured)'} — write reference: {txn_ref}",
+        "card":      "Card processing not enabled yet — use mobile wallet or bank.",
+    }
+    return {
+        "payment_id":   str(p.id),
+        "txn_ref":      txn_ref,
+        "amount_pkr":   amount,
+        "tier":         req.tier,
+        "months":       req.months,
+        "method":       req.method,
+        "wallet": {
+            "jazzcash":  jazzcash,
+            "easypaisa": easypaisa,
+            "bank":      bank,
+        },
+        "instructions": instructions.get(req.method.lower(), ""),
+        "status":       "pending",
+    }
+
+
+@app.get("/payments/pending")
+def list_pending_payments(admin: User = Depends(require_admin)):
+    """Admin view — list pending payments from OTHER users. Self-payments are
+    excluded so admins don't sit and confirm their own invoices."""
+    with SessionLocal() as session:
+        rows = (
+            session.query(Payment, User)
+            .join(User, Payment.user_id == User.id)
+            .filter(Payment.status == "pending")
+            .filter(Payment.user_id != admin.id)         # never your own payments
+            .order_by(Payment.txn_ref.desc())
+            .limit(100)
+            .all()
+        )
+        return {
+            "pending": [
+                {
+                    "payment_id": str(p.id),
+                    "txn_ref":    p.txn_ref,
+                    "amount_pkr": p.amount_pkr,
+                    "method":     p.method,
+                    "user": {
+                        "id":    str(u.id),
+                        "email": u.email,
+                        "name":  u.name,
+                        "phone": u.phone,
+                        "tier":  u.tier,
+                    },
+                }
+                for p, u in rows
+            ]
+        }
+
+
+@app.post("/payments/cancel/{payment_id}")
+def cancel_payment(payment_id: str, user: User = Depends(current_user)):
+    """Cancel a pending payment. Users can only cancel their own."""
+    with SessionLocal() as session:
+        p = session.query(Payment).filter(Payment.id == payment_id).first()
+        if not p:
+            raise HTTPException(404, "Payment not found.")
+        if str(p.user_id) != str(user.id):
+            raise HTTPException(403, "You can only cancel your own payments.")
+        if p.status != "pending":
+            raise HTTPException(409, f"Payment is already {p.status}; can't cancel.")
+        p.status = "cancelled"
+        session.commit()
+        return {"status": "cancelled", "payment_id": str(p.id), "txn_ref": p.txn_ref}
+
+
+@app.get("/payments/me")
+def my_payments(user: User = Depends(current_user)):
+    """User view — their own payment history (most recent first)."""
+    with SessionLocal() as session:
+        rows = (
+            session.query(Payment)
+            .filter(Payment.user_id == user.id)
+            .order_by(Payment.txn_ref.desc())
+            .limit(20)
+            .all()
+        )
+        return {
+            "payments": [
+                {
+                    "payment_id": str(p.id),
+                    "txn_ref":    p.txn_ref,
+                    "amount_pkr": p.amount_pkr,
+                    "method":     p.method,
+                    "status":     p.status,
+                    "paid_at":    p.paid_at.isoformat() if p.paid_at else None,
+                }
+                for p in rows
+            ]
+        }
+
+
+class ConfirmPaymentRequest(BaseModel):
+    txn_ref: str
+    tier:    str
+    months:  int = 1
+
+
+@app.post("/payments/confirm")
+def confirm_payment(req: ConfirmPaymentRequest, admin: User = Depends(require_admin)):
+    """Admin endpoint — mark a pending payment confirmed and activate
+    the user's subscription. In production this becomes a webhook handler."""
+    with SessionLocal() as session:
+        p = session.query(Payment).filter(Payment.txn_ref == req.txn_ref).first()
+        if not p:
+            raise HTTPException(404, "Payment not found.")
+        if p.status == "confirmed":
+            raise HTTPException(409, "Payment already confirmed.")
+        p.status  = "confirmed"
+        p.paid_at = datetime.now(timezone.utc)
+
+        # Activate / extend the user's subscription.
+        u = session.query(User).filter(User.id == p.user_id).first()
+        if not u:
+            raise HTTPException(404, "User not found.")
+        u.tier = req.tier.lower()
+
+        now = datetime.now(timezone.utc)
+        existing = (
+            session.query(Subscription)
+            .filter(Subscription.user_id == u.id, Subscription.status == "active")
+            .order_by(Subscription.expires_at.desc())
+            .first()
+        )
+        if existing and existing.expires_at and existing.expires_at > now:
+            existing.expires_at = existing.expires_at + timedelta(days=30 * req.months)
+            existing.tier = req.tier.lower()
+        else:
+            session.add(Subscription(
+                user_id=u.id,
+                tier=req.tier.lower(),
+                started_at=now,
+                expires_at=now + timedelta(days=30 * req.months),
+                status="active",
+            ))
+        session.commit()
+        return {"status": "confirmed", "tier": u.tier, "user_id": str(u.id)}
+
+
+# ── ADMIN — USER MANAGEMENT ───────────────────────────────────────
+
+@app.get("/admin/users")
+def admin_list_users(admin: User = Depends(require_admin)):
+    """List all users with their tier, admin flag, and active subscription."""
+    with SessionLocal() as session:
+        users = session.query(User).order_by(User.created_at.desc()).limit(500).all()
+        # Active subscription per user (most recent active)
+        subs = (
+            session.query(Subscription)
+            .filter(Subscription.status == "active")
+            .order_by(Subscription.expires_at.desc())
+            .all()
+        )
+        sub_by_user = {}
+        for s in subs:
+            sub_by_user.setdefault(str(s.user_id), s)
+        return {
+            "users": [
+                {
+                    "id":           str(u.id),
+                    "email":        u.email,
+                    "name":         u.name,
+                    "phone":        u.phone,
+                    "tier":         u.tier,
+                    "is_admin":     bool(u.is_admin),
+                    "llm_provider": u.llm_provider,
+                    "llm_model":    u.llm_model,
+                    "usage":        llm.usage_counts(u.id),
+                    "created_at":   u.created_at.isoformat() if u.created_at else None,
+                    "expires_at":   (sub_by_user.get(str(u.id)).expires_at.isoformat()
+                                     if sub_by_user.get(str(u.id)) and sub_by_user[str(u.id)].expires_at else None),
+                }
+                for u in users
+            ]
+        }
+
+
+class SetTierRequest(BaseModel):
+    tier: str   # free | basic | pro
+
+
+@app.post("/admin/users/{user_id}/tier")
+def admin_set_tier(user_id: str, req: SetTierRequest, admin: User = Depends(require_admin)):
+    """Manually override a user's tier (e.g. comp, refund, support fix)."""
+    tier = (req.tier or "").lower()
+    if tier not in ("free", "basic", "pro"):
+        raise HTTPException(400, "tier must be free | basic | pro")
+    with SessionLocal() as session:
+        u = get_user_by_id(session, user_id)
+        if not u:
+            raise HTTPException(404, "User not found.")
+        u.tier = tier
+        session.commit()
+        return {"status": "ok", "user_id": str(u.id), "tier": u.tier}
+
+
+class SetAdminRequest(BaseModel):
+    is_admin: bool
+
+
+@app.post("/admin/users/{user_id}/admin")
+def admin_set_admin(user_id: str, req: SetAdminRequest, admin: User = Depends(require_admin)):
+    """Grant or revoke admin rights. An admin cannot revoke their own access
+    (prevents locking the platform out of its last admin by accident)."""
+    with SessionLocal() as session:
+        u = get_user_by_id(session, user_id)
+        if not u:
+            raise HTTPException(404, "User not found.")
+        if str(u.id) == str(admin.id) and not req.is_admin:
+            raise HTTPException(409, "You can't revoke your own admin access.")
+        u.is_admin = bool(req.is_admin)
+        session.commit()
+        return {"status": "ok", "user_id": str(u.id), "is_admin": u.is_admin}
+
+
+# ── ADMIN — LLM CONFIG ────────────────────────────────────────────
+
+@app.get("/admin/llm")
+def admin_get_llm(admin: User = Depends(require_admin)):
+    """Catalog of providers/models + the current global default + rate caps."""
+    return {
+        "catalog": llm.PROVIDER_MODELS,
+        "default": llm.get_default(),
+        "caps":    llm.get_caps(),
+    }
+
+
+class SetLlmDefaultRequest(BaseModel):
+    provider: str
+    model:    str
+    deep:     Optional[int] = None   # optional cap updates
+    selected: Optional[int] = None
+
+
+@app.post("/admin/llm")
+def admin_set_llm(req: SetLlmDefaultRequest, admin: User = Depends(require_admin)):
+    """Set the global default provider/model and (optionally) the monthly caps."""
+    default = llm.set_default(req.provider, req.model)
+    caps = llm.get_caps()
+    if req.deep is not None or req.selected is not None:
+        caps = llm.set_caps(
+            deep=req.deep if req.deep is not None else caps["deep"],
+            selected=req.selected if req.selected is not None else caps["selected"],
+        )
+    return {"status": "ok", "default": default, "caps": caps}
+
+
+class SetUserLlmRequest(BaseModel):
+    provider: Optional[str] = None   # null/empty clears the override (use default)
+    model:    Optional[str] = None
+
+
+@app.post("/admin/users/{user_id}/llm")
+def admin_set_user_llm(user_id: str, req: SetUserLlmRequest, admin: User = Depends(require_admin)):
+    """Set or clear a per-user LLM override. Empty provider+model = use default."""
+    provider = (req.provider or "").lower() or None
+    model    = req.model or None
+    if provider or model:
+        if not (provider and model) or not llm.is_valid_model(provider, model):
+            raise HTTPException(400, "Provide a valid provider + model, or clear both.")
+    with SessionLocal() as session:
+        u = get_user_by_id(session, user_id)
+        if not u:
+            raise HTTPException(404, "User not found.")
+        u.llm_provider = provider
+        u.llm_model    = model
+        session.commit()
+        return {"status": "ok", "user_id": str(u.id), "llm_provider": provider, "llm_model": model}
+
+
+# ── FAVORITES (reuses watchlists) ─────────────────────────────────
+
+@app.get("/favorites")
+def list_favorites(user: User = Depends(current_user)):
+    from db.models import Watchlist
+    with SessionLocal() as session:
+        rows = (
+            session.query(Watchlist)
+            .filter(Watchlist.user_id == user.id)
+            .order_by(Watchlist.added_at.desc())
+            .all()
+        )
+        return {"symbols": [r.symbol for r in rows]}
+
+
+@app.post("/favorites/{symbol}")
+def add_favorite(symbol: str, user: User = Depends(current_user)):
+    from db.models import Watchlist, Stock
+    from sqlalchemy.exc import IntegrityError
+    symbol = symbol.upper().strip()
+    if not symbol:
+        raise HTTPException(400, "Symbol required.")
+    with SessionLocal() as session:
+        # watchlists.symbol FKs stocks.symbol. If the stock row doesn't exist yet
+        # (e.g. scraped under a slightly different key, or favorited before the
+        # first scrape), create a minimal placeholder so the favorite still saves.
+        if not session.get(Stock, symbol):
+            session.add(Stock(symbol=symbol, company="", sector="", listed_in=[]))
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+        if not session.get(Watchlist, (user.id, symbol)):
+            session.add(Watchlist(user_id=user.id, symbol=symbol))
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+        return {"status": "ok", "symbol": symbol}
+
+
+@app.delete("/favorites/{symbol}")
+def remove_favorite(symbol: str, user: User = Depends(current_user)):
+    from db.models import Watchlist
+    symbol = symbol.upper().strip()
+    with SessionLocal() as session:
+        row = session.get(Watchlist, (user.id, symbol))
+        if row:
+            session.delete(row)
+            session.commit()
+        return {"status": "ok", "symbol": symbol}
 
 
 # ── DATA STATUS ───────────────────────────────────────────────────
@@ -87,18 +631,8 @@ def _file_meta(path: str) -> dict:
 
 @app.get("/data/status")
 def data_status(_: str = Depends(auth)):
-    files = {
-        "google_news":     os.path.join(DATA_DIR, "01_google_news.json"),
-        "dawn_business":   os.path.join(DATA_DIR, "02_dawn_business.json"),
-        "profit_pakistan": os.path.join(DATA_DIR, "03_profit_pakistan.json"),
-        "psx_data":        os.path.join(DATA_DIR, "04_psx_data_portal.json"),
-        "general_news":    os.path.join(DATA_DIR, "05_general_news.json"),
-    }
-    out = {k: _file_meta(p) for k, p in files.items()}
-    rdir = os.path.join(DATA_DIR, "reports")
-    rf   = sorted([f for f in os.listdir(rdir) if f.endswith(".json")], reverse=True) \
-           if os.path.exists(rdir) else []
-    out["latest_report"]    = rf[0] if rf else None
+    """Freshness/health derived from the DB (no local files)."""
+    out = reads.data_status()
     out["pipeline_running"] = _pipeline_lock
     return out
 
@@ -107,33 +641,27 @@ def data_status(_: str = Depends(auth)):
 
 @app.get("/data/news")
 def get_news(_: str = Depends(auth)):
-    sources = {
-        "google_news":     "01_google_news.json",
-        "dawn_business":   "02_dawn_business.json",
-        "profit_pakistan": "03_profit_pakistan.json",
-        "general_news":    "05_general_news.json",
-    }
-    out: dict = {}
-    for key, fname in sources.items():
-        p = os.path.join(DATA_DIR, fname)
-        out[key] = json.load(open(p, encoding="utf-8")) if os.path.exists(p) else None
-    return out
+    """Latest news from the DB, newest first, in the source-keyed shape the
+    Newsroom page consumes."""
+    return reads.news_by_source_dict()
 
 
 # ── PSX DATA ──────────────────────────────────────────────────────
 
 @app.get("/data/psx")
 def get_psx(_: str = Depends(auth)):
-    p = os.path.join(DATA_DIR, "04_psx_data_portal.json")
-    if not os.path.exists(p):
+    """Full PSX universe reconstructed from the DB (latest stored prices)."""
+    data = reads.psx_portal_dict()
+    if not data.get("all_stocks"):
         raise HTTPException(404, "PSX data not found — run the pipeline first")
-    return json.load(open(p, encoding="utf-8"))
+    return data
 
 @app.post("/data/psx/refresh")
 async def refresh_psx(_: str = Depends(auth)):
     """Fetch live PSX portal data only — no AI involved."""
     try:
-        import importlib, fetch_and_save as fas
+        import importlib
+        from scrapers import fetch_and_save as fas
         importlib.reload(fas)
         fas.TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         loop = asyncio.get_event_loop()
@@ -152,64 +680,22 @@ async def refresh_psx(_: str = Depends(auth)):
 # ── REPORTS ───────────────────────────────────────────────────────
 
 @app.get("/data/report")
-def get_report(_: str = Depends(auth)):
-    rdir  = os.path.join(DATA_DIR, "reports")
-    if not os.path.exists(rdir):
+def get_report(_: User = Depends(require_tier("basic"))):
+    payload = reads.latest_report_payload()
+    if not payload:
         raise HTTPException(404, "No reports found — run the pipeline first")
-    files = sorted([f for f in os.listdir(rdir) if f.endswith(".json")], reverse=True)
-    if not files:
-        raise HTTPException(404, "No reports found — run the pipeline first")
-    return json.load(open(os.path.join(rdir, files[0]), encoding="utf-8"))
+    return payload
 
 @app.get("/data/reports/history")
-def reports_history(_: str = Depends(auth)):
-    rdir = os.path.join(DATA_DIR, "reports")
-    if not os.path.exists(rdir):
-        return []
-    out = []
-    for fname in sorted(os.listdir(rdir), reverse=True)[:30]:
-        if not fname.endswith(".json"):
-            continue
-        path = os.path.join(rdir, fname)
-        try:
-            data    = json.load(open(path, encoding="utf-8"))
-            report  = data.get("trading_report", data)
-            briefing = data.get("news_briefing", {})
-            out.append({
-                "filename":  fname,
-                "date":      report.get("report_date", fname[:8]),
-                "bias":      report.get("market_overview", {}).get("session_bias"),
-                "sentiment": briefing.get("overall_sentiment"),
-                "kse100":    report.get("market_overview", {}).get("kse100_level"),
-                "buy_count": len(report.get("conventional_portfolio", {}).get("buy_picks", [])),
-                "size_kb":   round(os.path.getsize(path) / 1024, 1),
-            })
-        except Exception:
-            pass
-    return out
+def reports_history(_: User = Depends(require_tier("basic"))):
+    return reads.reports_history()
 
 
 # ── POSTS ─────────────────────────────────────────────────────────
 
-def _load_posts():
-    if not os.path.exists(POSTS_DIR):
-        return {}
-    fb = fw = pw = comp = None
-    for fname in sorted(os.listdir(POSTS_DIR), reverse=True):
-        if not fname.endswith(".txt"):
-            continue
-        content = open(os.path.join(POSTS_DIR, fname), encoding="utf-8").read()
-        if "facebook"     in fname and fb   is None: fb   = {"filename": fname, "content": content}
-        elif "free_wa"    in fname and fw   is None: fw   = {"filename": fname, "content": content}
-        elif "paid_wa"    in fname and pw   is None: pw   = {"filename": fname, "content": content}
-        elif "comprehensive" in fname and comp is None: comp = {"filename": fname, "content": content}
-        if fb and fw and pw and comp:
-            break
-    return {"facebook": fb, "free_whatsapp": fw, "paid_whatsapp": pw, "comprehensive": comp}
-
 @app.get("/data/posts")
-def get_posts(_: str = Depends(auth)):
-    posts = _load_posts()
+def get_posts(_: User = Depends(require_tier("basic"))):
+    posts = reads.latest_posts_dict()
     if not any(posts.values()):
         raise HTTPException(404, "No posts found — run the pipeline first")
     return posts
@@ -230,11 +716,14 @@ class CustomAnalysisRequest(BaseModel):
     selected_symbols: Optional[List[str]] = None
 
 @app.post("/analysis/custom")
-async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
+async def custom_analysis(req: CustomAnalysisRequest, user: User = Depends(require_tier("pro"))):
     """
     Run AI analysis on user-selected articles and optionally focus on specific stocks.
     Returns news_briefing + trading_report + all 4 post formats.
+    Counts as one 'selected' analysis use against the caller's monthly quota.
     """
+    llm.enforce_and_count(user, "selected")
+    provider, model = llm.resolve_llm(user)
     loop = asyncio.get_event_loop()
 
     # ── Build article list with date-window weighting ─────────────
@@ -278,10 +767,8 @@ async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
         raise HTTPException(400, "No articles passed the date filter. Try relaxing the date range.")
 
     # ── Run News Agent on custom articles ─────────────────────────
-    from openai import OpenAI
-    from news_agent import SYSTEM_PROMPT as NEWS_SYS_PROMPT
+    from legacy_agents.news_agent import SYSTEM_PROMPT as NEWS_SYS_PROMPT
 
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
     today_str = req.analysis_date
 
     news_prompt_lines = [
@@ -303,20 +790,13 @@ async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
     news_prompt = "\n".join(news_prompt_lines)
 
     def _call_news_agent():
-        resp = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            temperature=0.2,
-            max_tokens=3500,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": NEWS_SYS_PROMPT},
-                {"role": "user",   "content": news_prompt},
-            ],
+        briefing, tokens = llm.complete_json(
+            provider, model, NEWS_SYS_PROMPT, news_prompt,
+            temperature=0.2, max_tokens=3500,
         )
-        briefing = json.loads(resp.choices[0].message.content)
         briefing["_meta"] = {
             "articles_analyzed": len(articles),
-            "tokens_used":       resp.usage.total_tokens,
+            "tokens_used":       tokens,
             "generated_at":      datetime.now().isoformat(),
             "analysis_date":     today_str,
             "custom":            True,
@@ -326,7 +806,7 @@ async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
     news_briefing = await loop.run_in_executor(None, _call_news_agent)
 
     # ── Run Trading Agent with optional symbol focus ───────────────
-    from trading_agent import run_trading_analysis, SYSTEM_PROMPT as TRADE_SYS_PROMPT
+    from legacy_agents.trading_agent import run_trading_analysis, SYSTEM_PROMPT as TRADE_SYS_PROMPT
 
     focus_note = ""
     if req.selected_symbols:
@@ -349,15 +829,17 @@ async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
     except TypeError:
         report = await loop.run_in_executor(None, lambda: run_trading_analysis(news_briefing, save_history=False))
 
-    # ── Save as custom report ─────────────────────────────────────
-    ts        = datetime.now().strftime("%Y%m%d_%H%M")
-    rpath     = os.path.join(DATA_DIR, "reports", f"custom_{ts}.json")
-    os.makedirs(os.path.dirname(rpath), exist_ok=True)
-    with open(rpath, "w", encoding="utf-8") as f:
-        json.dump({"news_briefing": news_briefing, "trading_report": report}, f, ensure_ascii=False, indent=2)
+    # The report itself is already persisted to Postgres by run_trading_analysis.
+    ts = datetime.now().strftime("%Y%m%d_%H%M")
+    report_id = None
+    try:
+        rid = (report.get("_db_meta") or {}).get("trading_report_id")
+        report_id = __import__("uuid").UUID(rid) if rid else None
+    except Exception:
+        report_id = None
 
-    # ── Format all 4 tiers ────────────────────────────────────────
-    from content_formatter import (
+    # ── Format all 4 tiers, persist to the posts table ────────────
+    from legacy_agents.content_formatter import (
         format_facebook_post, format_free_whatsapp_post,
         format_paid_whatsapp_post, format_comprehensive_report,
     )
@@ -366,22 +848,23 @@ async def custom_analysis(req: CustomAnalysisRequest, _: str = Depends(auth)):
     pw_post   = format_paid_whatsapp_post(report, news_briefing)
     comp_post = format_comprehensive_report(report, news_briefing)
 
-    os.makedirs(POSTS_DIR, exist_ok=True)
-    open(os.path.join(POSTS_DIR, f"{ts}_facebook.txt"),      "w", encoding="utf-8").write(fb_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_free_wa.txt"),       "w", encoding="utf-8").write(fw_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_paid_wa.txt"),       "w", encoding="utf-8").write(pw_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_comprehensive.txt"), "w", encoding="utf-8").write(comp_post)
+    safe(save_posts, {
+        "facebook":      fb_post,
+        "free_whatsapp": fw_post,
+        "paid_whatsapp": pw_post,
+        "comprehensive": comp_post,
+    }, report_id)
 
     return {
         "news_briefing":  news_briefing,
         "trading_report": report,
         "posts": {
-            "facebook":      {"filename": f"{ts}_facebook.txt",      "content": fb_post},
-            "free_whatsapp": {"filename": f"{ts}_free_wa.txt",       "content": fw_post},
-            "paid_whatsapp": {"filename": f"{ts}_paid_wa.txt",       "content": pw_post},
-            "comprehensive": {"filename": f"{ts}_comprehensive.txt", "content": comp_post},
+            "facebook":      {"filename": f"{ts}_facebook",      "content": fb_post},
+            "free_whatsapp": {"filename": f"{ts}_free_wa",       "content": fw_post},
+            "paid_whatsapp": {"filename": f"{ts}_paid_wa",       "content": pw_post},
+            "comprehensive": {"filename": f"{ts}_comprehensive", "content": comp_post},
         },
-        "report_file": f"custom_{ts}.json",
+        "report_file": "saved to database",
         "articles_used": len(articles),
         "primary_count": sum(1 for a in articles if "[PRIMARY]" in a["source"]),
     }
@@ -393,7 +876,7 @@ def _evt(data: dict) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
 def _save_posts(report, news_briefing, ts):
-    from content_formatter import (
+    from legacy_agents.content_formatter import (
         format_facebook_post, format_free_whatsapp_post,
         format_paid_whatsapp_post, format_comprehensive_report,
     )
@@ -401,11 +884,19 @@ def _save_posts(report, news_briefing, ts):
     fw_post   = format_free_whatsapp_post(report, news_briefing, os.getenv("PAID_CHANNEL_LINK", ""))
     pw_post   = format_paid_whatsapp_post(report, news_briefing)
     comp_post = format_comprehensive_report(report, news_briefing)
-    os.makedirs(POSTS_DIR, exist_ok=True)
-    open(os.path.join(POSTS_DIR, f"{ts}_facebook.txt"),      "w", encoding="utf-8").write(fb_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_free_wa.txt"),       "w", encoding="utf-8").write(fw_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_paid_wa.txt"),       "w", encoding="utf-8").write(pw_post)
-    open(os.path.join(POSTS_DIR, f"{ts}_comprehensive.txt"), "w", encoding="utf-8").write(comp_post)
+    # Persist to the posts table (no local files).
+    report_id = None
+    try:
+        rid = (report.get("_db_meta") or {}).get("trading_report_id")
+        report_id = __import__("uuid").UUID(rid) if rid else None
+    except Exception:
+        report_id = None
+    safe(save_posts, {
+        "facebook":      fb_post,
+        "free_whatsapp": fw_post,
+        "paid_whatsapp": pw_post,
+        "comprehensive": comp_post,
+    }, report_id)
     return fb_post, fw_post, pw_post, comp_post
 
 
@@ -437,23 +928,24 @@ async def _pipeline_stream(mode: str = "full"):
             yield _evt({"type": "step_start", "step": s, "total": total,
                         "label": "Fetching fresh data (Google News, Dawn, Profit.pk, PSX Portal)"})
             try:
-                import importlib, fetch_and_save as fas
+                import importlib
+                from scrapers import fetch_and_save as fas
                 importlib.reload(fas)
                 fas.TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 await loop.run_in_executor(None, fas.fetch_google_news)
-                yield _evt({"type": "step_log", "step": s, "message": "âœ“ Google News"})
+                yield _evt({"type": "step_log", "step": s, "message": "Google News fetched"})
                 await loop.run_in_executor(None, fas.fetch_dawn)
-                yield _evt({"type": "step_log", "step": s, "message": "âœ“ Dawn Business"})
+                yield _evt({"type": "step_log", "step": s, "message": "Dawn Business fetched"})
                 await loop.run_in_executor(None, fas.fetch_profit_pk)
-                yield _evt({"type": "step_log", "step": s, "message": "âœ“ Profit.pk"})
+                yield _evt({"type": "step_log", "step": s, "message": "Profit.pk fetched"})
                 await loop.run_in_executor(None, fas.fetch_general_news)
-                yield _evt({"type": "step_log", "step": s, "message": "âœ“ General/Macro News"})
+                yield _evt({"type": "step_log", "step": s, "message": "General/Macro News fetched"})
                 psx_result = await loop.run_in_executor(None, fas.fetch_psx_portal)
-                yield _evt({“type”: “step_log”, “step”: s, “message”: “âœ” PSX Portal”})
-                import price_history as _ph
+                yield _evt({"type": "step_log", "step": s, "message": "PSX Portal fetched"})
+                from scrapers import price_history as _ph
                 await loop.run_in_executor(None, lambda: _ph.append_today(psx_result))
-                yield _evt({“type”: “step_log”, “step”: s, “message”: “âœ” Price history updated”})
-                yield _evt({“type”: “step_done”, “step”: s, “label”: “All data saved to ./backend/data/”})
+                yield _evt({"type": "step_log", "step": s, "message": "Price history updated"})
+                yield _evt({"type": "step_done", "step": s, "label": "All data saved to Postgres"})
             except Exception as e:
                 yield _evt({"type": "step_warn", "step": s, "label": f"Partial fetch — using cached data: {e}"})
 
@@ -465,7 +957,7 @@ async def _pipeline_stream(mode: str = "full"):
         s = next_step("news")
         yield _evt({"type": "step_start", "step": s, "total": total,
                     "label": "News Analyst Agent — deep story-by-story reasoning"})
-        from news_agent import run_news_analysis
+        from legacy_agents.news_agent import run_news_analysis
         news_briefing = await loop.run_in_executor(None, lambda: run_news_analysis(days_back=2))
         yield _evt({"type": "step_done", "step": s, "label": "News briefing ready", "extra": {
             "sentiment": news_briefing.get("overall_sentiment"),
@@ -479,16 +971,13 @@ async def _pipeline_stream(mode: str = "full"):
         s = next_step("trade")
         yield _evt({"type": "step_start", "step": s, "total": total,
                     "label": "Trading Analyst — 10 BUY + 10 AVOID (Conventional & Shariah)"})
-        from trading_agent import run_trading_analysis
+        from legacy_agents.trading_agent import run_trading_analysis
         report = await loop.run_in_executor(
             None, lambda: run_trading_analysis(news_briefing, save_history=True)
         )
-        rpath = os.path.join(DATA_DIR, "reports", f"report_{ts}.json")
-        os.makedirs(os.path.dirname(rpath), exist_ok=True)
-        with open(rpath, "w", encoding="utf-8") as f:
-            json.dump({"news_briefing": news_briefing, "trading_report": report}, f, ensure_ascii=False, indent=2)
+        # report is persisted to Postgres inside run_trading_analysis (no file).
         ov = report.get("market_overview", {})
-        yield _evt({"type": "step_done", "step": s, "label": f"Report saved: report_{ts}.json", "extra": {
+        yield _evt({"type": "step_done", "step": s, "label": "Report saved to database", "extra": {
             "bias":   ov.get("session_bias"),
             "kse100": ov.get("kse100_level"),
             "kmi30":  ov.get("kmi30_level"),
@@ -501,7 +990,7 @@ async def _pipeline_stream(mode: str = "full"):
         yield _evt({"type": "step_start", "step": s, "total": total,
                     "label": "Formatting 4 content tiers (Facebook, Free WA, Paid WA, Comprehensive)"})
         _save_posts(report, news_briefing, ts)
-        yield _evt({"type": "step_done", "step": s, "label": "All 4 posts saved to ./posts/"})
+        yield _evt({"type": "step_done", "step": s, "label": "All 4 posts saved to database"})
 
         await asyncio.sleep(0.05)
 
@@ -515,9 +1004,9 @@ async def _pipeline_stream(mode: str = "full"):
         if os.getenv("AUTO_POST", "false").lower() != "true":
             yield _evt({"type": "step_skip", "step": s, "label": "Skipped — set AUTO_POST=true in .env to enable"})
         else:
-            from content_formatter import format_facebook_post
+            from legacy_agents.content_formatter import format_facebook_post
             fb_post = format_facebook_post(report, news_briefing, os.getenv("FREE_WA_GROUP_LINK", ""))
-            from fb_poster import post_to_facebook
+            from senders.fb_poster import post_to_facebook
             res = await loop.run_in_executor(None, lambda: post_to_facebook(fb_post))
             if res["success"]:
                 yield _evt({"type": "step_done", "step": s, "label": f"Published! ID: {res['post_id']}"})
@@ -535,9 +1024,9 @@ async def _pipeline_stream(mode: str = "full"):
             yield _evt({"type": "step_skip", "step": s, "label": "Skipped — configure TWILIO_ vars in .env to enable"})
         else:
             try:
-                from content_formatter import format_free_whatsapp_post
+                from legacy_agents.content_formatter import format_free_whatsapp_post
                 fw_post = format_free_whatsapp_post(report, news_briefing, os.getenv("PAID_CHANNEL_LINK", ""))
-                from whatsapp_sender import send_analysis_to_whatsapp
+                from senders.whatsapp_sender import send_analysis_to_whatsapp
                 ok = await loop.run_in_executor(None, lambda: send_analysis_to_whatsapp(fw_post, to=free_to))
                 if ok:
                     yield _evt({"type": "step_done", "step": s, "label": f"Sent to {free_to}"})
@@ -561,7 +1050,11 @@ async def pipeline_run(token: str = Query(...), mode: str = Query("full")):
     mode=data     — fetch only (no AI)
     mode=analyze  — analyze + format only (no fetch, no publish)
     """
-    verify_token(token)
+    from backend.auth import decode_token, TIER_RANK
+    payload = decode_token(token)  # raises 401 on invalid/expired
+    # EventSource can't send Authorization header, so we tier-check here.
+    if TIER_RANK.get((payload.get("tier") or "free").lower(), 0) < TIER_RANK["pro"]:
+        raise HTTPException(402, "Running the pipeline requires the PRO tier.")
     if mode not in ("full", "data", "analyze"):
         raise HTTPException(400, "mode must be full | data | analyze")
     global _pipeline_lock
@@ -583,59 +1076,18 @@ def pipeline_status(_: str = Depends(auth)):
 @app.get("/stocks/live")
 def stocks_live(_: str = Depends(auth)):
     """
-    Current price + change for the default watchlist.
-    First reads the cached PSX portal JSON (fast).
-    Falls back to yfinance fast_info per symbol.
+    Current price + change for the default watchlist, served from the DB
+    (latest stored prices). Falls back to yfinance fast_info if the DB has
+    nothing for the watchlist yet.
     """
-    # Try to serve from the already-scraped PSX JSON (zero extra network calls)
-    psx_path = os.path.join(DATA_DIR, "04_psx_data_portal.json")
-    if os.path.exists(psx_path):
-        try:
-            psx = json.load(open(psx_path, encoding="utf-8"))
-            stocks = psx.get("all_stocks", [])
-            from stock_data import WATCHLIST
-            sym_set = set(WATCHLIST)
-            def _pf(*keys):
-                for k in keys:
-                    v = s.get(k)
-                    if v is not None:
-                        try:
-                            return float(str(v).replace(",", ""))
-                        except (ValueError, TypeError):
-                            pass
-                return 0.0
+    from stock_data import WATCHLIST
+    out = reads.live_watchlist(WATCHLIST)
+    if out:
+        return {"stocks": out, "source": "db"}
 
-            out = []
-            for s in stocks:
-                # PSX portal uses uppercase keys (SYMBOL, LDCP, CURRENT, …)
-                sym = (s.get("SYMBOL") or s.get("Symbol") or s.get("symbol") or "").strip()
-                if sym in sym_set:
-                    try:
-                        ldcp    = _pf("LDCP",    "Ldcp",    "ldcp",    "prev_close")
-                        current = _pf("CURRENT", "Current", "current", "CLOSE", "Close", "close") or ldcp
-                        chg     = round(current - ldcp, 2)
-                        chgp    = round(chg / ldcp * 100, 2) if ldcp else 0
-                        out.append({
-                            "symbol":     sym,
-                            "price":      round(current, 2),
-                            "change":     chg,
-                            "change_pct": chgp,
-                            "volume":     int(_pf("VOLUME", "Volume", "volume", "VOL")),
-                            "open":       _pf("OPEN",   "Open",   "open"),
-                            "high":       _pf("HIGH",   "High",   "high"),
-                            "low":        _pf("LOW",    "Low",    "low"),
-                            "updated":    psx.get("fetched_at", ""),
-                        })
-                    except Exception:
-                        pass
-            if out:
-                return {"stocks": out, "source": "psx_portal"}
-        except Exception:
-            pass
-
-    # Fallback: yfinance fast_info
+    # Fallback: yfinance fast_info (only if DB has no prices yet)
     try:
-        from stock_data import get_live_prices, WATCHLIST
+        from stock_data import get_live_prices
         prices = get_live_prices(WATCHLIST)
         return {"stocks": prices, "source": "yfinance"}
     except Exception as exc:
@@ -666,26 +1118,33 @@ class AnalyzeStockRequest(BaseModel):
     timeframe: Optional[str] = "3M"
 
 TRADER_SYSTEM_PROMPT = """You are a seasoned PSX (Pakistan Stock Exchange) equity trader with 15+ years experience.
-You think and analyze through a structured framework:
+You perform a deep 10-step analysis for every stock:
 
-1. TREND   — Primary trend direction (weekly + daily). Price vs SMA20/50/200.
-2. MOMENTUM — RSI position (overbought/oversold/neutral). MACD crossover.
-3. STRUCTURE — Where is price relative to support/resistance? Distance from 52W high/low.
-4. VOLUME  — Is the move backed by above-average volume conviction?
-5. CATALYST — News or macro driver. SBP rate, IMF tranche, PKR, oil price, sector news.
-6. RISK    — What exactly invalidates this trade? Where is the stop?
-7. TIMING  — Is this a high-probability entry NOW or should we wait?
+1. TREND      — Primary trend (weekly + daily). Price vs SMA20/50/200. Is it above all 3? Below all 3?
+2. MOMENTUM   — RSI position and 5-day direction. MACD cross (bullish/bearish). Divergence?
+3. STRUCTURE  — Key support/resistance levels. Distance from 52W high/low. Breakout or breakdown?
+4. VOLUME     — Today's volume vs 20-day average. High volume on up-day = conviction. Low = warning.
+5. CATALYST   — News/macro driver. SBP rate, IMF tranche, PKR/USD, oil, sector-specific news.
+6. NCCPL      — Insider transactions (directors/officers buying or selling). FIPI foreign flows.
+               A VERY_HIGH insider BUY is a stronger signal than any technical setup.
+               Foreign NET SELL means institutional exit — treat as major bearish warning.
+7. SECTOR     — How is this stock performing vs its sector peers today?
+               If sector is weak overall but this stock is holding — relative strength = bullish.
+               If sector is strong but this stock is lagging — rotation risk.
+8. RISK/REWARD — ATR-based stop placement. Minimum 1:2 risk-reward required to issue BUY.
+9. HISTORY    — What were past calls on this stock? Were they right? Adjust confidence accordingly.
+10. TIMING    — High-probability entry NOW, or wait for pullback to SMA/support?
 
-Your risk management rules:
-- Always define stop-loss before entry.
+Risk management rules:
+- Always define stop-loss before entry. ATR(14) guides placement.
 - Minimum 1:2 risk-reward ratio required to enter.
-- ATR(14) guides stop-loss placement.
 - Prefer entries on pullbacks to SMA or support rather than chasing breakouts.
+- If NCCPL shows insider SELL + technical DOWNTREND: do not fight it, issue SELL.
 
 Pakistan market context (always factor in):
-- KSE-100 index correlation: individual stocks often move with index.
-- PKR/USD rate: importers hurt by depreciation; exporters + remittances benefit.
-- SBP policy rate: high rates hurt banks' margins, benefit fixed-income but compress P/E multiples.
+- KSE-100 index correlation: individual stocks often move with the index.
+- PKR/USD: importers hurt by depreciation; exporters + remittances benefit.
+- SBP policy rate: high rates compress P/E multiples; rate cuts are market-wide catalysts.
 - IMF programme status: positive = market-wide catalyst.
 - Oil price: directly impacts OGDC, PPL, PSO, HUBC, KAPCO.
 - Textile/exporter stocks benefit from weak PKR.
@@ -700,19 +1159,23 @@ Output ONLY valid JSON matching this exact schema (no markdown, no explanation o
   "target2": number,
   "stop_loss": number,
   "time_horizon": "1-3 days | 1-2 weeks | 2-4 weeks | 1-3 months",
-  "trend_assessment": "string — what the chart is saying",
-  "momentum_assessment": "string — RSI, MACD reading",
-  "key_catalyst": "string — main driver for this call",
-  "risk_factors": ["string", "string"],
-  "reasoning": "string — full trade rationale in 3-5 sentences"
+  "trend_assessment": "string — what the chart says in 1-2 sentences",
+  "momentum_assessment": "string — RSI + MACD reading",
+  "nccpl_assessment": "string — insider/FIPI signal interpretation, or 'No NCCPL activity'",
+  "sector_assessment": "string — how this stock compares to sector peers today",
+  "key_catalyst": "string — primary driver for this call",
+  "risk_factors": ["string", "string", "string"],
+  "reasoning": "string — complete trade rationale in 4-6 sentences referencing specific data points"
 }"""
 
 @app.post("/stocks/analyze")
-async def analyze_stock(req: AnalyzeStockRequest, _: str = Depends(auth)):
+async def analyze_stock(req: AnalyzeStockRequest, user: User = Depends(require_tier("pro"))):
     """
     Run GPT trader-mindset analysis on a stock.
     Combines TA summary + fundamentals + recent news for the AI context.
     """
+    llm.enforce_and_count(user, "deep")
+    provider, model = llm.resolve_llm(user)
     symbol = req.symbol.upper()
     loop   = asyncio.get_event_loop()
 
@@ -726,21 +1189,8 @@ async def analyze_stock(req: AnalyzeStockRequest, _: str = Depends(auth)):
     if "error" in ctx:
         raise HTTPException(404, ctx["error"])
 
-    # Get relevant news headlines (from cached files)
-    news_lines = []
-    for fname in ["01_google_news.json", "02_dawn_business.json", "03_profit_pakistan.json"]:
-        p = os.path.join(DATA_DIR, fname)
-        if not os.path.exists(p):
-            continue
-        try:
-            data = json.load(open(p, encoding="utf-8"))
-            articles = data if isinstance(data, list) else data.get("articles", [])
-            for a in articles[:5]:
-                title = a.get("title", "")
-                if title:
-                    news_lines.append(f"- {title}")
-        except Exception:
-            pass
+    # Get relevant news headlines (from the DB, newest first)
+    news_lines = [f"- [{a['source']}] {a['title']}" for a in reads.recent_news_flat(days=2)[:15]]
 
     ta_s = ctx.get("ta_summary", {})
     info = ctx.get("info", {})
@@ -780,24 +1230,14 @@ Market Cap    : {info.get('market_cap', 'N/A')}
 Based on all of the above, apply your full trading framework and produce the JSON prediction.
 """
 
-    from openai import OpenAI
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-    def _call():
-        resp = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            temperature=0.15,
-            max_tokens=1000,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": TRADER_SYSTEM_PROMPT},
-                {"role": "user",   "content": user_prompt},
-            ],
-        )
-        return json.loads(resp.choices[0].message.content)
-
     try:
-        prediction = await loop.run_in_executor(None, _call)
+        prediction, _tokens = await loop.run_in_executor(
+            None,
+            lambda: llm.complete_json(provider, model, TRADER_SYSTEM_PROMPT, user_prompt,
+                                      temperature=0.15, max_tokens=1000),
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(500, f"AI analysis failed: {exc}")
 
@@ -805,6 +1245,7 @@ Based on all of the above, apply your full trading framework and produce the JSO
         "symbol":     symbol,
         "prediction": prediction,
         "context":    {"ta_summary": ta_s, "info": info},
+        "model":      f"{provider}:{model}",
         "analyzed_at": datetime.now().isoformat(),
     }
 
@@ -828,166 +1269,282 @@ def _parse_article_date(date_str: str):
         return None
 
 
-def _load_recent_news(data_dir: str, days: int = 1) -> list[dict]:
-    """
-    Load all 5 news files, return articles from the last `days` days only.
-    Each article: {title, source, date}
-    """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+def _load_recent_news(data_dir: str = "", days: int = 1) -> list[dict]:
+    """Recent articles (newest first) from the DB. Each: {title, source, date, link}.
+    `data_dir` is accepted for backward-compat and ignored (DB-backed now)."""
+    return reads.recent_news_flat(days)
 
-    def _flat(data: dict) -> list:
-        """Extract article list from any of our JSON shapes."""
-        if isinstance(data, list):
-            return data
-        arts = []
-        # Shape 1: {"articles": [...]}
-        arts += data.get("articles", [])
-        # Shape 2: {"rss": {"articles": [...]}, "scraped": [...]}
-        arts += data.get("rss", {}).get("articles", [])
-        arts += data.get("scraped", [])
-        # Shape 3: {"sources": {"name": {"articles": [...]}}}
-        for src_val in data.get("sources", {}).values():
-            if isinstance(src_val, list):
-                arts += src_val
-            elif isinstance(src_val, dict):
-                arts += src_val.get("articles", [])
-        # Shape 4: flat dict of lists (05_general_news uses source keys)
-        for v in data.values():
-            if isinstance(v, list) and v and isinstance(v[0], dict) and "title" in v[0]:
-                arts += v
-        return arts
 
-    sources = [
-        ("01_google_news.json",     "Google News"),
-        ("02_dawn_business.json",   "Dawn Business"),
-        ("03_profit_pakistan.json",  "Profit.pk"),
-        ("05_general_news.json",    "General/Macro"),
-    ]
-    recent = []
-    seen   = set()
-    for fname, label in sources:
-        p = os.path.join(data_dir, fname)
-        if not os.path.exists(p):
-            continue
-        try:
-            data = json.load(open(p, encoding="utf-8"))
-            for a in _flat(data):
-                title = (a.get("title") or "").strip()
-                if not title or title in seen:
-                    continue
-                date_str = a.get("published") or a.get("date") or a.get("pub_date") or ""
-                dt = _parse_article_date(date_str)
-                # Include if recent enough, or if date is missing (can't tell — include cautiously)
-                if dt is None or dt >= cutoff:
-                    seen.add(title)
-                    recent.append({"title": title, "source": label, "date": date_str})
-        except Exception:
-            pass
-    return recent
+_MACRO_KW = [
+    "sbp", "policy rate", "interest rate", "discount rate",
+    "imf", "tranche", "bailout", "programme",
+    "pkr", "rupee", "dollar", "exchange rate",
+    "inflation", "cpi", "gdp", "fiscal",
+    "oil", "crude", "opec", "petroleum",
+    "kse", "psx", "market", "index", "equity",
+    "budget", "tax", "ministry of finance",
+    "war", "india", "china", "sanction", "geopolit",
+    "cpec", "investment", "fdi", "current account",
+]
+
+
+def _match_stock_news(articles: list[dict], symbol: str, company: str) -> tuple[list[dict], list[dict]]:
+    """
+    Split articles into structured (not formatted) lists:
+      stock_articles  — articles mentioning this stock or company
+      market_articles — macro/general market articles
+    Each item keeps {title, source, date, link}. This is the single source of
+    truth; _split_news() formats its output into prompt lines.
+    """
+    sym_lower = symbol.lower()
+    co_lower  = company.lower().split("(")[0].strip()   # strip parenthetical e.g. "(Pvt)"
+    co_words  = [w for w in co_lower.split() if len(w) > 3]  # meaningful words only
+
+    stock_articles  = []
+    market_articles = []
+
+    for a in articles:
+        t = (a.get("title") or "").lower()
+        is_stock = sym_lower in t or any(w in t for w in co_words if w)
+        is_macro = any(kw in t for kw in _MACRO_KW)
+
+        if is_stock:
+            stock_articles.append(a)
+        elif is_macro:
+            market_articles.append(a)
+
+    return stock_articles, market_articles
 
 
 def _split_news(articles: list[dict], symbol: str, company: str) -> tuple[list[str], list[str]]:
     """
-    Split articles into:
+    Split articles into prompt lines:
       stock_lines  — headlines mentioning this stock or company
       market_lines — macro/general market headlines
+    Thin formatting wrapper over _match_stock_news().
     """
-    sym_lower  = symbol.lower()
-    co_lower   = company.lower().split("(")[0].strip()   # strip parenthetical e.g. "(Pvt)"
-    co_words   = [w for w in co_lower.split() if len(w) > 3]  # meaningful words only
+    stock_articles, market_articles = _match_stock_news(articles, symbol, company)
+    fmt = lambda a: f"- [{a['source']}] {a['title']}"
+    return [fmt(a) for a in stock_articles], [fmt(a) for a in market_articles]
 
-    macro_kw = [
-        "sbp", "policy rate", "interest rate", "discount rate",
-        "imf", "tranche", "bailout", "programme",
-        "pkr", "rupee", "dollar", "exchange rate",
-        "inflation", "cpi", "gdp", "fiscal",
-        "oil", "crude", "opec", "petroleum",
-        "kse", "psx", "market", "index", "equity",
-        "budget", "tax", "ministry of finance",
-        "war", "india", "china", "sanction", "geopolit",
-        "cpec", "investment", "fdi", "current account",
+
+def _get_nccpl_for_symbol(symbol: str) -> list[str]:
+    """Return NCCPL insider + FIPI lines relevant to this symbol (from the DB)."""
+    return reads.nccpl_lines_for_symbol(symbol)
+
+
+def _get_sector_peers_context(symbol: str, sector: str, psx_data: dict) -> str:
+    """Return a sector snapshot showing how peers are moving vs this stock today."""
+    if not psx_data or not sector:
+        return "Sector data unavailable."
+
+    by_sector = psx_data.get("by_sector", {})
+    sector_key = None
+    for k in by_sector:
+        if k.lower() == sector.lower() or sector.lower() in k.lower():
+            sector_key = k
+            break
+
+    if not sector_key:
+        # fallback: find by matching from all_stocks
+        for s in psx_data.get("all_stocks", []):
+            if s.get("SYMBOL", "").upper() == symbol.upper():
+                sector_key = s.get("SECTOR", "")
+                break
+
+    peers = by_sector.get(sector_key, [])
+    if not peers:
+        return f"No sector peers found for sector: {sector}."
+
+    def _pf(v):
+        try: return float(str(v or "0").replace(",", "").replace("%", "").strip())
+        except: return 0.0
+
+    # Sort peers by volume desc, take top 8
+    peers_sorted = sorted(peers, key=lambda s: _pf(s.get("VOLUME", 0)), reverse=True)[:8]
+
+    adv = sum(1 for s in peers if _pf(s.get("CHANGE (%)", 0)) > 0)
+    dec = sum(1 for s in peers if _pf(s.get("CHANGE (%)", 0)) < 0)
+    changes = [_pf(s.get("CHANGE (%)", 0)) for s in peers]
+    sector_avg = round(sum(changes) / len(changes), 2) if changes else 0
+
+    lines = [
+        f"Sector: {sector_key} | {len(peers)} stocks | ADV:{adv} DEC:{dec} | Avg change: {sector_avg:+.2f}%",
+        "Top peers by volume today:",
     ]
+    for s in peers_sorted:
+        sym_p  = s.get("SYMBOL", "")
+        chg    = s.get("CHANGE (%)", "0").strip()
+        vol    = s.get("VOLUME", "0")
+        cur    = s.get("CURRENT", "")
+        marker = " << THIS STOCK" if sym_p.upper() == symbol.upper() else ""
+        lines.append(f"  {sym_p:8s} | CUR:{cur:>8s} | CHG:{chg:>7s} | VOL:{vol:>13s}{marker}")
 
-    stock_lines  = []
-    market_lines = []
+    # Relative strength note
+    try:
+        this_chg = next(
+            _pf(s.get("CHANGE (%)", 0))
+            for s in peers
+            if s.get("SYMBOL", "").upper() == symbol.upper()
+        )
+        if this_chg > sector_avg + 1:
+            lines.append(f"=> {symbol} outperforming sector by {this_chg - sector_avg:+.2f}% — RELATIVE STRENGTH")
+        elif this_chg < sector_avg - 1:
+            lines.append(f"=> {symbol} underperforming sector by {sector_avg - this_chg:.2f}% — RELATIVE WEAKNESS")
+        else:
+            lines.append(f"=> {symbol} moving in line with sector.")
+    except StopIteration:
+        pass
 
-    for a in articles:
-        t = a["title"].lower()
-        is_stock = sym_lower in t or any(w in t for w in co_words if w)
-        is_macro  = any(kw in t for kw in macro_kw)
-
-        line = f"- [{a['source']}] {a['title']}"
-        if is_stock:
-            stock_lines.append(line)
-        elif is_macro:
-            market_lines.append(line)
-
-    return stock_lines, market_lines
+    return "\n".join(lines)
 
 
-@app.post("/stocks/analyze/batch")
-async def analyze_stock_batch(req: BatchAnalyzeRequest, _: str = Depends(auth)):
-    """Run GPT trader analysis on multiple stocks in parallel. Capped at 15."""
-    symbols = list(dict.fromkeys(s.upper() for s in req.symbols))[:15]
-    loop    = asyncio.get_event_loop()
+def _get_ph_signals_text(symbol: str) -> str:
+    """Return pre-computed technical signals from our rolling price history."""
+    try:
+        s = reads.price_signals_for(symbol)
+        if not s or s.get("days_of_data", 0) < 2:
+            return "Price history signals: insufficient data (< 2 days stored — will improve daily)."
 
-    # Load today/yesterday news once — split per stock inside _analyze_one
-    all_recent_news = _load_recent_news(DATA_DIR, days=1)
+        days     = s.get("days_of_data", 0)
+        rsi      = s.get("rsi14")
+        rsi_lbl  = s.get("rsi_label", "")
+        vol_r    = s.get("vol_ratio")
+        vol_lbl  = s.get("vol_label", "")
+        sma_sig  = s.get("sma_signal", "N/A")
+        trend    = s.get("trend", "NEUTRAL")
+        w52h     = s.get("w52_high_pct")
+        w52l     = s.get("w52_low_pct")
 
-    from openai import OpenAI
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        lines = [f"[From {days}-day rolling store]"]
+        lines.append(f"  RSI(14)        : {rsi:.1f} — {rsi_lbl}" if rsi else "  RSI(14)        : insufficient data")
+        lines.append(f"  Volume ratio   : {vol_r:.1f}x avg ({vol_lbl})" if vol_r else "  Volume ratio   : insufficient data")
+        lines.append(f"  SMA signal     : {sma_sig}")
+        lines.append(f"  Trend (5-day)  : {trend}")
+        if w52h is not None:
+            lines.append(f"  52W high dist  : {w52h:.1f}% below ({days}-day high as proxy)")
+        if w52l is not None:
+            lines.append(f"  52W low dist   : {w52l:.1f}% above ({days}-day low as proxy)")
+        return "\n".join(lines)
+    except Exception as e:
+        return f"Price history signals: unavailable ({e})."
 
-    async def _analyze_one(symbol: str) -> dict:
-        try:
-            from stock_data import get_analysis_context
-            ctx = await loop.run_in_executor(None, lambda: get_analysis_context(symbol))
-            if "error" in ctx:
-                return {"symbol": symbol, "error": ctx["error"]}
 
-            ta_s = ctx.get("ta_summary", {})
-            info = ctx.get("info", {})
-            tail = ctx.get("recent_ohlcv", [])
+def _get_stock_call_history(symbol: str) -> str:
+    """Return past BUY/AVOID calls on this stock from picks + outcomes (DB)."""
+    return reads.stock_call_history_text(symbol)
 
-            company = info.get("name", symbol)
-            stock_news, market_news = _split_news(all_recent_news, symbol, company)
 
-            def _ab(flag_key): return "above" if ta_s.get(flag_key) else "below"
-            def _val(k):       return ta_s.get(k, "N/A")
+async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, provider: str, model: str, loop) -> dict:
+    """
+    Deep 10-step trader analysis for a single symbol. Shared by the batch
+    screener and the Stock Deep-Dive page.
 
-            rsi_trend_line = ""
-            if ta_s.get("rsi_last5"):
-                rsi_trend_line = f"RSI 5-day     : {' → '.join(str(v) for v in ta_s['rsi_last5'])} ({_val('rsi_direction')})"
+    On success returns:
+      {symbol, prediction, context:{ta_summary, info}, evidence:{...}}
+    where `evidence` exposes the assembled inputs the AI reasoned over
+    (stock-specific + market news, NCCPL/FIPI lines, sector snapshot,
+    rolling-store signals, recent candles) so the UI can show the work.
+    """
+    try:
+        from stock_data import get_analysis_context
+        ctx = await loop.run_in_executor(None, lambda: get_analysis_context(symbol))
+        if "error" in ctx:
+            return {"symbol": symbol, "error": ctx["error"]}
 
-            vol_line = ""
-            if ta_s.get("volume_ratio"):
-                vol_line = f"Volume vs Avg : {ta_s['volume_ratio']}x — {ta_s.get('volume_signal', '')}"
+        ta_s    = ctx.get("ta_summary", {})
+        info    = ctx.get("info", {})
+        tail    = ctx.get("recent_ohlcv", [])
+        company = info.get("name", symbol)
+        sector  = info.get("sector", "")
+        # yfinance has no sector for most PSX tickers — fall back to the DB value
+        # (carried on the psx_data rows) so sector-peer comparison can run.
+        if not sector and psx_data:
+            for _s in psx_data.get("all_stocks", []):
+                if (_s.get("SYMBOL") or "").upper() == symbol.upper():
+                    sector = _s.get("SECTOR") or ""
+                    break
 
-            fund_lines = []
-            if info.get("pe_ratio"):  fund_lines.append(f"P/E Ratio     : {info['pe_ratio']}")
-            if info.get("pb_ratio"):  fund_lines.append(f"P/B Ratio     : {info['pb_ratio']}")
-            if info.get("div_yield"): fund_lines.append(f"Div Yield     : {round(info['div_yield']*100,2)}%")
-            if info.get("market_cap"):fund_lines.append(f"Market Cap    : PKR {round(info['market_cap']/1e9,1)}B")
-            fund_section = "\n".join(fund_lines) if fund_lines else "Not available (PSX/yfinance gap)"
+        def _ab(k): return "above" if ta_s.get(k) else "below"
+        def _val(k): return ta_s.get(k, "N/A")
 
-            candles = tail[-15:]
-            candle_lines = "\n".join(
-                f"  {c['time']} O:{c['open']} H:{c['high']} L:{c['low']} C:{c['close']} V:{c['volume']}"
-                for c in candles
-            )
+        # ── News (structured + formatted) ─────────────────────────
+        stock_articles, market_articles = _match_stock_news(all_recent_news, symbol, company)
+        stock_section  = "\n".join(f"- [{a['source']}] {a['title']}" for a in stock_articles[:8])  or "None found for this symbol today."
+        market_section = "\n".join(f"- [{a['source']}] {a['title']}" for a in market_articles[:12]) or "No macro news today."
 
-            stock_section  = "\n".join(stock_news[:8])  if stock_news  else "None found for this symbol today."
-            market_section = "\n".join(market_news[:12]) if market_news else "No macro news today."
+        # ── NCCPL insider + FIPI ──────────────────────────────────
+        nccpl_lines   = _get_nccpl_for_symbol(symbol)
+        nccpl_section = "\n".join(nccpl_lines)
 
-            user_prompt = f"""Stock: {symbol}
-Company: {company}
-Sector: {info.get('sector', 'Unknown')}
+        # ── Sector peer comparison ────────────────────────────────
+        sector_section = _get_sector_peers_context(symbol, sector, psx_data)
 
-=== TECHNICAL ANALYSIS (6-month daily data) ===
+        # ── Price history signals ─────────────────────────────────
+        ph_section = _get_ph_signals_text(symbol)
+
+        # ── Past call history ─────────────────────────────────────
+        history_section = _get_stock_call_history(symbol)
+
+        # ── Technical summary ─────────────────────────────────────
+        rsi_trend = ""
+        if ta_s.get("rsi_last5"):
+            rsi_trend = f"RSI 5-day     : {' > '.join(str(v) for v in ta_s['rsi_last5'])} ({_val('rsi_direction')})"
+
+        vol_line = ""
+        if ta_s.get("volume_ratio"):
+            vol_line = f"Volume vs Avg : {ta_s['volume_ratio']}x — {ta_s.get('volume_signal', '')}"
+
+        fund_lines = []
+        if info.get("pe_ratio"):   fund_lines.append(f"P/E Ratio     : {info['pe_ratio']}")
+        if info.get("pb_ratio"):   fund_lines.append(f"P/B Ratio     : {info['pb_ratio']}")
+        if info.get("div_yield"):  fund_lines.append(f"Div Yield     : {round(info['div_yield']*100,2)}%")
+        if info.get("market_cap"): fund_lines.append(f"Market Cap    : PKR {round(info['market_cap']/1e9,1)}B")
+        fund_section = "\n".join(fund_lines) or "Not available (yfinance gap for PSX)"
+
+        candles = tail[-15:]
+        candle_lines = "\n".join(
+            f"  {c['time']} O:{c['open']} H:{c['high']} L:{c['low']} C:{c['close']} V:{c['volume']}"
+            for c in candles
+        )
+
+        # ── Terminal trace: exactly what is being considered for this stock ──
+        _alog("")
+        _alog("═" * 72)
+        _alog(f"[ANALYZE] {symbol} — {company}  ·  sector: {sector or 'Unknown'}")
+        _alog("─" * 72)
+        _alog(
+            f"  6mo TA      : trend={_val('trend')} RSI={_val('rsi')}({_val('rsi_signal')}) "
+            f"MACD={_val('macd')} price={_val('current_price')} "
+            f"vsSMA20/50/200={_ab('above_sma20')}/{_ab('above_sma50')}/{_ab('above_sma200')}"
+        )
+        _alog(f"  rolling sig : {ph_section.splitlines()[0] if ph_section else 'n/a'}")
+        _alog(f"  candles fed : {len(candles)} daily candles (6-month yfinance window)")
+        _alog(f"  news considered: {len(stock_articles)} stock-specific + {len(market_articles)} macro")
+        for a in stock_articles[:8]:
+            _alog(f"      • [{a.get('source','')}] {a.get('title','')}")
+        if market_articles:
+            _alog(f"  macro headlines weighing on the call:")
+            for a in market_articles[:6]:
+                _alog(f"      · [{a.get('source','')}] {a.get('title','')}")
+        _alog(f"  NCCPL/FIPI  :")
+        for ln in nccpl_lines[:6]:
+            _alog(f"      ‣ {ln}")
+        _alog(f"  sector read : {sector_section.splitlines()[0] if sector_section else 'n/a'}")
+        if not history_section.startswith("No past calls"):
+            _alog(f"  past calls  : {len(history_section.splitlines()) - 1} prior call(s) on record")
+        _alog(f"  → calling {provider}:{model} (6-month data + news + NCCPL + sector + history) …")
+
+        user_prompt = f"""=== DEEP STOCK ANALYSIS: {symbol} ===
+Company : {company}
+Sector  : {sector or 'Unknown'}
+
+=== 1. TECHNICAL ANALYSIS (6-month daily data via yfinance) ===
 Current Price : {_val('current_price')}
 Today's Change: {_val('change_pct')}%
 Trend         : {_val('trend')}
 RSI(14)       : {_val('rsi')} — {_val('rsi_signal')}
-{rsi_trend_line}
+{rsi_trend}
 MACD          : {_val('macd')}
 SMA 20        : {_val('sma20')} ({_ab('above_sma20')})
 SMA 50        : {_val('sma50')} ({_ab('above_sma50')})
@@ -997,39 +1554,92 @@ ATR(14)       : {_val('atr')}
 6M High       : {_val('period_high')} ({_val('pct_from_high')}% from current)
 6M Low        : {_val('period_low')}  ({_val('pct_from_low')}% from current)
 
-=== FUNDAMENTALS ===
+=== 2. ROLLING SIGNALS (from local 90-day store) ===
+{ph_section}
+
+=== 3. FUNDAMENTALS ===
 {fund_section}
 
-=== LAST {len(candles)} CANDLES ===
+=== 4. LAST {len(candles)} CANDLES ===
 {candle_lines}
 
-=== STOCK-SPECIFIC NEWS (Today / Yesterday) ===
+=== 5. NCCPL INSIDER & FOREIGN INVESTOR SIGNALS ===
+{nccpl_section}
+
+=== 6. SECTOR PEER COMPARISON (today's PSX data) ===
+{sector_section}
+
+=== 7. STOCK-SPECIFIC NEWS (today / yesterday) ===
 {stock_section}
 
-=== GENERAL MARKET NEWS (Today / Yesterday) ===
+=== 8. GENERAL MARKET NEWS (macro / PSX-wide) ===
 {market_section}
 
-Produce the JSON prediction."""
+=== 9. PAST CALLS ON THIS STOCK ===
+{history_section}
 
-            def _call():
-                resp = client.chat.completions.create(
-                    model="gpt-4.1-mini",
-                    temperature=0.15,
-                    max_tokens=800,
-                    response_format={"type": "json_object"},
-                    messages=[
-                        {"role": "system", "content": TRADER_SYSTEM_PROMPT},
-                        {"role": "user",   "content": user_prompt},
-                    ],
-                )
-                return json.loads(resp.choices[0].message.content)
+Apply your full 10-step framework and produce the deep JSON analysis."""
 
-            prediction = await loop.run_in_executor(None, _call)
-            return {"symbol": symbol, "prediction": prediction, "context": {"ta_summary": ta_s, "info": info}}
-        except Exception as e:
-            return {"symbol": symbol, "error": str(e)}
+        prediction, _tokens = await loop.run_in_executor(
+            None,
+            lambda: llm.complete_json(provider, model, TRADER_SYSTEM_PROMPT, user_prompt,
+                                      temperature=0.15, max_tokens=1500),
+        )
+        _alog(
+            f"  ← VERDICT {symbol}: {prediction.get('signal','?')} "
+            f"conf={prediction.get('confidence','?')} "
+            f"entry={prediction.get('entry_low','?')}-{prediction.get('entry_high','?')} "
+            f"T1={prediction.get('target1','?')} SL={prediction.get('stop_loss','?')} "
+            f"({_tokens} tokens)"
+        )
+        return {
+            "symbol":     symbol,
+            "prediction": prediction,
+            "context":    {"ta_summary": ta_s, "info": info},
+            "evidence": {
+                "stock_news":  stock_articles[:12],
+                "market_news": market_articles[:12],
+                "nccpl":       nccpl_lines,
+                "sector_text": sector_section,
+                "ph_signals":  ph_section,
+                "candles":     candles,
+            },
+        }
+    except Exception as e:
+        return {"symbol": symbol, "error": str(e)}
 
-    results = await asyncio.gather(*[_analyze_one(sym) for sym in symbols])
+
+@app.post("/stocks/analyze/batch")
+async def analyze_stock_batch(req: BatchAnalyzeRequest, user: User = Depends(require_tier("pro"))):
+    """Run GPT trader analysis on multiple stocks in parallel. Capped at 15.
+    Counts as one 'deep' analysis use against the caller's monthly quota."""
+    llm.enforce_and_count(user, "deep")
+    provider, model = llm.resolve_llm(user)
+    symbols = list(dict.fromkeys(s.upper() for s in req.symbols))[:15]
+    loop    = asyncio.get_event_loop()
+
+    # Load shared data once — all stocks share these
+    all_recent_news = reads.recent_news_flat(days=1)
+
+    psx_data: dict = {}
+    try:
+        psx_data = reads.psx_portal_dict()
+    except Exception:
+        pass
+
+    _alog("")
+    _alog("#" * 72)
+    _alog(f"# DEEP ANALYSIS RUN — {len(symbols)} stock(s): {', '.join(symbols)}")
+    _alog(f"# model={provider}:{model}  ·  shared news pool={len(all_recent_news)} articles "
+          f"·  universe={len(psx_data.get('all_stocks', []))} stocks")
+    _alog("#" * 72)
+
+    results = await asyncio.gather(
+        *[_analyze_one_deep(sym, all_recent_news, psx_data, provider, model, loop) for sym in symbols]
+    )
+    _alog("")
+    _alog(f"# DEEP ANALYSIS DONE — {sum(1 for r in results if 'prediction' in r)} ok, "
+          f"{sum(1 for r in results if 'error' in r)} errored")
     ok      = sorted([r for r in results if "prediction" in r],
                      key=lambda x: x["prediction"].get("confidence", 0), reverse=True)
     errors  = [r for r in results if "error" in r]
@@ -1039,6 +1649,28 @@ Produce the JSON prediction."""
         "errors":      errors,
         "total":       len(symbols),
         "analyzed_at": datetime.now().isoformat(),
+    }
+
+
+@app.get("/stocks/{symbol}/news")
+def stock_news(symbol: str, company: str = Query(""), _: str = Depends(auth)):
+    """
+    Per-stock news split — no AI, just the cached files. Returns structured
+    articles so the Deep-Dive page can render news instantly while the
+    (slower, PRO-gated) AI verdict loads.
+
+    `company` is optional; the frontend passes the resolved company name
+    (from /stocks/historical info) to improve headline matching. Falls back
+    to matching on the ticker alone.
+    """
+    symbol = symbol.upper()
+    recent = _load_recent_news(DATA_DIR, days=2)
+    stock_articles, market_articles = _match_stock_news(recent, symbol, company or symbol)
+    return {
+        "symbol":      symbol,
+        "stock_news":  stock_articles[:20],
+        "market_news": market_articles[:20],
+        "total":       len(recent),
     }
 
 
@@ -1052,7 +1684,7 @@ You write engaging, credible social media posts about PSX stocks.
 
 Rules:
 - Facebook posts: 200-280 words, professional + conversational, 3-4 relevant hashtags at end.
-- WhatsApp posts: 150-220 words, concise bullet format with âœ…/âš ï¸/ðŸ“Š emojis, no hashtags.
+- WhatsApp posts: 150-220 words, concise bullet format with âœ…/âš ï¸/ðŸ"Š emojis, no hashtags.
 - Always include: stock name, current context, key signal, brief reasoning, a CTA.
 - Tone guide: Bullish=optimistic with caution, Bearish=risk-focused, Neutral=balanced analysis,
   Breaking=urgent/time-sensitive, Weekly=week-ahead outlook.
@@ -1062,8 +1694,9 @@ Rules:
 Output ONLY the post text — no JSON, no labels, no extra explanation."""
 
 @app.post("/posts/generate")
-async def generate_post(req: GeneratePostRequest, _: str = Depends(auth)):
+async def generate_post(req: GeneratePostRequest, user: User = Depends(current_user)):
     """Generate a social media post for a given stock + tone + platform using GPT."""
+    provider, model = llm.resolve_llm(user)
     symbol   = req.symbol.upper()
     tone     = req.tone
     platform = req.platform.lower()
@@ -1092,23 +1725,14 @@ Tone requested: {tone}
 Write the {platform} post now.
 """
 
-    from openai import OpenAI
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-
-    def _call():
-        resp = client.chat.completions.create(
-            model="gpt-4.1-mini",
-            temperature=0.75,
-            max_tokens=600,
-            messages=[
-                {"role": "system", "content": POST_GEN_PROMPT},
-                {"role": "user",   "content": user_prompt},
-            ],
-        )
-        return resp.choices[0].message.content.strip()
-
     try:
-        post_text = await loop.run_in_executor(None, _call)
+        post_text = await loop.run_in_executor(
+            None,
+            lambda: llm.complete_text(provider, model, POST_GEN_PROMPT, user_prompt,
+                                      temperature=0.75, max_tokens=600),
+        )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(500, f"Post generation failed: {exc}")
 
@@ -1127,11 +1751,21 @@ NCCPL_DATA_DIR = DATA_DIR
 
 @app.get("/data/nccpl/insiders")
 def get_nccpl_insiders(_: str = Depends(auth)):
-    """Load latest insider transaction disclosures from 06_nccpl_insider.json."""
-    p = os.path.join(NCCPL_DATA_DIR, "06_nccpl_insider.json")
-    if not os.path.exists(p):
+    """Latest insider transaction disclosures from the DB.
+
+    Returns both the aggregated per-symbol signals (drives chips + AI prompt
+    context) and the row-level filings (drives the Insider Transactions table).
+    """
+    data = reads.nccpl_insider_dict()
+    has_any = (
+        data["buy_signals"]
+        or data["sell_signals"]
+        or data["activity_signals"]
+        or data["transactions"]
+    )
+    if not has_any:
         raise HTTPException(404, "Insider data not found — run the pipeline or click Refresh")
-    return json.load(open(p, encoding="utf-8"))
+    return data
 
 
 @app.post("/data/nccpl/refresh")
@@ -1139,14 +1773,15 @@ async def refresh_nccpl_insiders(_: str = Depends(auth)):
     """Re-run nccpl_scraper to fetch fresh insider disclosures from PSX announcements."""
     loop = asyncio.get_event_loop()
     try:
-        from nccpl_scraper import fetch_insider_transactions
+        from scrapers.nccpl_scraper import fetch_insider_transactions
+        from db.repository import save_nccpl_signals, save_insider_transactions
         result = await loop.run_in_executor(None, lambda: fetch_insider_transactions(days_back=7))
-        os.makedirs(NCCPL_DATA_DIR, exist_ok=True)
-        with open(os.path.join(NCCPL_DATA_DIR, "06_nccpl_insider.json"), "w", encoding="utf-8") as f:
-            json.dump(result, f, ensure_ascii=False, indent=2)
+        safe(save_nccpl_signals, result, {})
+        safe(save_insider_transactions, result)
         return {
             "success":          True,
             "total_found":      result.get("total_found", 0),
+            "transactions":     len(result.get("transactions", [])),
             "buy_signals":      len(result.get("buy_signals", [])),
             "sell_signals":     len(result.get("sell_signals", [])),
             "activity_signals": len(result.get("activity_signals", [])),
@@ -1162,7 +1797,7 @@ async def get_short_sell(date: str = Query(None), _: str = Depends(auth)):
     """Fetch PSX Short Sell Volume PDF for date (YYYY-MM-DD). Defaults to today."""
     loop = asyncio.get_event_loop()
     try:
-        from nccpl_scraper import fetch_short_sell
+        from scrapers.nccpl_scraper import fetch_short_sell
         result = await loop.run_in_executor(None, lambda: fetch_short_sell(date))
         return result
     except Exception as e:
@@ -1174,7 +1809,7 @@ async def get_block_trades(date: str = Query(None), _: str = Depends(auth)):
     """Fetch PSX OMTS block trades CSV for date (YYYY-MM-DD). Defaults to today."""
     loop = asyncio.get_event_loop()
     try:
-        from nccpl_scraper import fetch_omts
+        from scrapers.nccpl_scraper import fetch_omts
         result = await loop.run_in_executor(None, lambda: fetch_omts(date))
         return result
     except Exception as e:
@@ -1186,7 +1821,7 @@ async def get_futures_oi(date: str = Query(None), _: str = Depends(auth)):
     """Fetch PSX Futures Open Interest XLS for date (YYYY-MM-DD). Defaults to today."""
     loop = asyncio.get_event_loop()
     try:
-        from nccpl_scraper import fetch_futures_oi
+        from scrapers.nccpl_scraper import fetch_futures_oi
         result = await loop.run_in_executor(None, lambda: fetch_futures_oi(date))
         return result
     except Exception as e:

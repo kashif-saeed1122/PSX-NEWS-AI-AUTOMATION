@@ -38,7 +38,6 @@ from db.repository import (
 # ── CONFIG ──────────────────────────────────────────────────────
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT_DIR = os.path.join(_PROJECT_ROOT, "backend", "data")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 HEADERS = {
     "User-Agent": (
@@ -50,10 +49,20 @@ HEADERS = {
 
 TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+# All scraped data is persisted to Postgres (see db/repository.py). Local JSON
+# files are OFF by default — set WRITE_JSON_FILES=true to re-enable file dumps
+# for debugging only.
+WRITE_FILES = os.getenv("WRITE_JSON_FILES", "false").lower() == "true"
+
 
 # ── HELPER ──────────────────────────────────────────────────────
 
 def save_json(filename: str, data: dict):
+    """Return `data` for the caller. Only writes a local file when explicitly
+    enabled via WRITE_JSON_FILES — the DB is the system of record."""
+    if not WRITE_FILES:
+        return data
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
     path = os.path.join(OUTPUT_DIR, filename)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
@@ -546,6 +555,8 @@ def fetch_nccpl_fipi():
 
 # ── COMBINE ALL FOR LLM ──────────────────────────────────────────
 def build_llm_input(all_data: dict):
+    if not WRITE_FILES:
+        return
     print("\n[+] Building COMBINED_for_LLM.txt...")
     lines = [
         "=" * 80,

@@ -23,7 +23,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 from scrapers import price_history as ph
 
-# Dual-write to Postgres alongside the JSON-based history.
+# Postgres is the system of record. Reads come from db.reads; writes via repository.
 try:
     from db.repository import (
         save_pipeline_run,
@@ -32,10 +32,15 @@ try:
         update_pick_outcomes,
         safe,
     )
+    from db import reads
     _DB_ENABLED = True
 except Exception:
     _DB_ENABLED = False
+    reads = None
     def safe(fn, *a, **k): pass  # noqa
+
+# Local JSON files are OFF by default (DB-only). Toggle with WRITE_JSON_FILES.
+WRITE_FILES = os.getenv("WRITE_JSON_FILES", "false").lower() == "true"
 
 load_dotenv()
 logger        = logging.getLogger(__name__)
@@ -207,7 +212,9 @@ def tag_shariah(stock: dict) -> bool:
 # ── HISTORY / LEARNING ───────────────────────────────────────────
 
 def load_history() -> list:
-    if not os.path.exists(HISTORY_FILE):
+    # DB-only mode: pick outcomes live in pick_outcomes (see update_pick_outcomes).
+    # The JSON history is only read when files are explicitly enabled.
+    if not WRITE_FILES or not os.path.exists(HISTORY_FILE):
         return []
     try:
         with open(HISTORY_FILE, encoding="utf-8") as f:
@@ -217,6 +224,8 @@ def load_history() -> list:
 
 
 def save_to_history(report: dict):
+    if not WRITE_FILES:
+        return   # report + picks are persisted to Postgres by run_trading_analysis
     history = load_history()
     history.append(report)
     history = history[-90:]
@@ -227,7 +236,10 @@ def save_to_history(report: dict):
 
 
 def update_outcomes(psx_data: dict):
-    """Record actual next-session price changes against past calls."""
+    """Record actual next-session price changes against past calls (file mode only;
+    DB outcomes are handled by repository.update_pick_outcomes)."""
+    if not WRITE_FILES:
+        return
     history = load_history()
     if not history:
         return
@@ -348,23 +360,21 @@ def _build_learning_context(history: list) -> str:
 # ── NCCPL DATA LOADERS ───────────────────────────────────────────
 
 def load_nccpl_insider() -> dict:
-    if not os.path.exists(INSIDER_FILE):
-        return {"buy_signals": [], "sell_signals": [], "by_symbol": {}, "error": "File not found"}
-    try:
-        with open(INSIDER_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"buy_signals": [], "sell_signals": [], "by_symbol": {}, "error": "Parse error"}
+    if reads is not None:
+        try:
+            return reads.nccpl_insider_dict()
+        except Exception as e:
+            return {"buy_signals": [], "sell_signals": [], "activity_signals": [], "error": str(e)}
+    return {"buy_signals": [], "sell_signals": [], "activity_signals": [], "error": "DB unavailable"}
 
 
 def load_nccpl_fipi() -> dict:
-    if not os.path.exists(FIPI_FILE):
-        return {"foreign_buying": [], "foreign_selling": [], "by_symbol": {}, "error": "File not found"}
-    try:
-        with open(FIPI_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {"foreign_buying": [], "foreign_selling": [], "by_symbol": {}, "error": "Parse error"}
+    if reads is not None:
+        try:
+            return reads.nccpl_fipi_dict()
+        except Exception as e:
+            return {"foreign_buying": [], "foreign_selling": [], "error": str(e)}
+    return {"foreign_buying": [], "foreign_selling": [], "error": "DB unavailable"}
 
 
 def _build_nccpl_prompt(insider: dict, fipi: dict) -> str:
@@ -437,11 +447,12 @@ def _build_nccpl_prompt(insider: dict, fipi: dict) -> str:
 # ── PSX DATA + STOCK PREP ────────────────────────────────────────
 
 def load_psx_data() -> dict:
-    path = os.path.join(DATA_DIR, "04_psx_data_portal.json")
-    if not os.path.exists(path):
-        raise FileNotFoundError(f"{path} not found — run fetch_and_save.py first")
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    if reads is None:
+        raise RuntimeError("DB layer unavailable — cannot load PSX data")
+    data = reads.psx_portal_dict()
+    if not data.get("all_stocks"):
+        raise FileNotFoundError("No PSX data in DB — run a data fetch first")
+    return data
 
 
 def prepare_stocks(psx_data: dict) -> dict:
@@ -458,9 +469,9 @@ def prepare_stocks(psx_data: dict) -> dict:
     # Build symbol → stock map for quick lookup
     stock_map = {s.get("SYMBOL", ""): s for s in all_stocks}
 
-    # Load pre-computed technical signals (graceful if history file absent)
+    # Load pre-computed technical signals from the DB price history.
     try:
-        signals = ph.get_all_signals()
+        signals = reads.price_signals() if reads is not None else {}
     except Exception:
         signals = {}
 
@@ -973,16 +984,8 @@ def format_whatsapp_report(report: dict, news_briefing: dict) -> str:
 
     # ── NCCPL Insider + FIPI section ──────────────────────────────
     try:
-        import json as _json, os as _os
-        def _nccpl_load(path):
-            try:
-                with open(path, encoding="utf-8") as _f:
-                    return _json.load(_f)
-            except Exception:
-                return {}
-
-        insider = _nccpl_load(os.path.join(DATA_DIR, "06_nccpl_insider.json"))
-        fipi    = _nccpl_load(os.path.join(DATA_DIR, "07_nccpl_fipi.json"))
+        insider = load_nccpl_insider()
+        fipi    = load_nccpl_fipi()
 
         buy_sigs  = insider.get("buy_signals",  [])
         sell_sigs = insider.get("sell_signals", [])

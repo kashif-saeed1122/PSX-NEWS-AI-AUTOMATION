@@ -4,6 +4,7 @@ import {
   Loader2, AlertCircle, Target, ShieldAlert, Star
 } from 'lucide-react'
 import { api } from '../api'
+import PaywallStub, { tierAtLeast } from '../components/PaywallStub'
 
 function sentimentBadge(bias) {
   const map = {
@@ -153,6 +154,17 @@ export default function ReportPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState('')
   const [tab, setTab]         = useState('conventional')
+
+  // BASIC-tier required: this page reveals every BUY/AVOID pick.
+  if (!tierAtLeast('basic')) {
+    return (
+      <PaywallStub
+        required="basic"
+        pageLabel="Today's Brief"
+        reason="Today's Brief is where the AI crew's 10 BUY + 10 AVOID picks live — with entry zones, targets, stop-losses, and the news catalyst behind every call."
+      />
+    )
+  }
 
   function load() {
     setLoading(true)

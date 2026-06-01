@@ -6,12 +6,15 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/auth':     'http://localhost:8000',
-      '/data':     'http://localhost:8000',
-      '/pipeline': 'http://localhost:8000',
-      '/analysis': 'http://localhost:8000',
-      '/stocks':   'http://localhost:8000',
-      '/posts':    'http://localhost:8000',
+      '/auth':          'http://localhost:8000',
+      '/data':          'http://localhost:8000',
+      '/pipeline':      'http://localhost:8000',
+      '/analysis':      'http://localhost:8000',
+      '/stocks':        'http://localhost:8000',
+      '/posts':         'http://localhost:8000',
+      '/subscriptions': 'http://localhost:8000',
+      '/payments':      'http://localhost:8000',
+      '/admin':         'http://localhost:8000',
     }
   }
 })

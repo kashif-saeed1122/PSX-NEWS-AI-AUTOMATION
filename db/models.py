@@ -125,6 +125,41 @@ class NccplSignal(Base):
     )
 
 
+class NccplInsiderTransaction(Base):
+    """Row-level insider disclosure (one row per PSX filing).
+
+    Drives the Insider Transactions table on the NCCPL page. Keyed by the PSX
+    document id; falls back to a hash when doc_id is missing so the upsert
+    still dedupes."""
+    __tablename__ = "nccpl_insider_transactions"
+
+    id:               Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    doc_key:          Mapped[str]      = mapped_column(String(96), unique=True)
+    symbol:           Mapped[str]      = mapped_column(String(20), ForeignKey("stocks.symbol"))
+    company:          Mapped[Optional[str]] = mapped_column(String(255))
+    title:            Mapped[Optional[str]] = mapped_column(Text)
+    filed_date:       Mapped[Optional[str]] = mapped_column(String(32))   # human-readable PSX date
+    transaction_date: Mapped[Optional[str]] = mapped_column(String(32))   # OCR-extracted, if any
+    action:           Mapped[str]      = mapped_column(String(16))        # BUY | SELL | UNKNOWN
+    person:           Mapped[Optional[str]] = mapped_column(String(255))
+    role:             Mapped[Optional[str]] = mapped_column(String(128))
+    quantity:         Mapped[Optional[int]] = mapped_column(BigInteger)
+    price:            Mapped[Optional[float]] = mapped_column(Numeric(14, 4))
+    value:            Mapped[Optional[float]] = mapped_column(Numeric(18, 2))
+    market:           Mapped[Optional[str]] = mapped_column(String(16))
+    signal_strength:  Mapped[Optional[str]] = mapped_column(String(16))   # VERY_HIGH | HIGH | MEDIUM | LOW
+    doc_id:           Mapped[Optional[str]] = mapped_column(String(64))
+    pdf_url:          Mapped[Optional[str]] = mapped_column(Text)
+    gif_url:          Mapped[Optional[str]] = mapped_column(Text)
+    ocr_source:       Mapped[Optional[str]] = mapped_column(String(32))
+    filed_at:         Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("ix_nccpl_ins_tx_filed_at_desc", filed_at.desc()),
+        Index("ix_nccpl_ins_tx_symbol_filed_desc", "symbol", filed_at.desc()),
+    )
+
+
 class NewsArticle(Base):
     __tablename__ = "news_articles"
 
@@ -274,6 +309,27 @@ class PickOutcome(Base):
     days_to_target:    Mapped[Optional[int]] = mapped_column(SmallInteger)
 
 
+class Post(Base):
+    """A generated distribution post. One row per channel per generation.
+
+    Replaces the old posts/*.txt files. The latest row per channel is what the
+    Distribution page shows; history is retained for re-use / audit.
+    """
+    __tablename__ = "posts"
+
+    id:           Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    report_id:    Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trading_reports.id", ondelete="SET NULL")
+    )
+    channel:      Mapped[str]      = mapped_column(String(24))   # facebook | free_whatsapp | paid_whatsapp | comprehensive
+    content:      Mapped[str]      = mapped_column(Text)
+    created_at:   Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_posts_channel_created_desc", "channel", created_at.desc()),
+    )
+
+
 # ═══════════════════════════════════════════════════════════════════
 #   D.  USERS  +  BILLING
 # ═══════════════════════════════════════════════════════════════════
@@ -287,6 +343,10 @@ class User(Base):
     phone:         Mapped[Optional[str]] = mapped_column(String(32),  unique=True)
     name:          Mapped[Optional[str]] = mapped_column(String(128))
     tier:          Mapped[str]       = mapped_column(String(16), default="free")  # free | basic | pro
+    is_admin:      Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
+    # Per-user LLM override — NULL means "use the global default" (app_settings).
+    llm_provider:  Mapped[Optional[str]] = mapped_column(String(16))   # openai | anthropic
+    llm_model:     Mapped[Optional[str]] = mapped_column(String(64))
     password_hash: Mapped[Optional[str]] = mapped_column(String(255))
     created_at:    Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -304,6 +364,29 @@ class Subscription(Base):
     __table_args__ = (
         Index("ix_subs_user_expires_desc", "user_id", expires_at.desc()),
     )
+
+
+class AppSetting(Base):
+    """Singleton-ish key/value store for platform-wide settings the admin edits
+    at runtime (e.g. the default LLM provider/model, rate-limit caps)."""
+    __tablename__ = "app_settings"
+
+    key:        Mapped[str]      = mapped_column(String(64), primary_key=True)
+    value:      Mapped[dict]     = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class UsageCounter(Base):
+    """Per-user, per-month AI usage tally for rate limiting. One row per
+    (user, period, kind). period = 'YYYY-MM'; kind = 'deep' | 'selected'."""
+    __tablename__ = "usage_counters"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    period:  Mapped[str]       = mapped_column(String(7),  primary_key=True)
+    kind:    Mapped[str]       = mapped_column(String(16), primary_key=True)
+    count:   Mapped[int]       = mapped_column(Integer, default=0)
 
 
 class Payment(Base):

@@ -23,6 +23,7 @@ from db.session import SessionLocal
 from db.models import (
     AlertDelivery,
     IndexSnapshot,
+    NccplInsiderTransaction,
     NccplSignal,
     NewsArticle,
     NewsBriefing,
@@ -30,6 +31,7 @@ from db.models import (
     Pick,
     PickOutcome,
     PipelineRun,
+    Post,
     Stock,
     StockPrice,
     TradingReport,
@@ -131,7 +133,8 @@ def upsert_stock_prices(all_stocks: Iterable[dict], on: _date | None = None) -> 
         rows.append({
             "symbol":     sym,
             "ts":         day,
-            "open":       _pf(s.get("LDCP")) or close,
+            # Real session OPEN when the portal provides it; LDCP/close otherwise.
+            "open":       _pf(s.get("OPEN")) or _pf(s.get("LDCP")) or close,
             "high":       _pf(s.get("HIGH")) or close,
             "low":        _pf(s.get("LOW"))  or close,
             "close":      close,
@@ -281,6 +284,69 @@ def save_nccpl_signals(insider: dict, fipi: dict) -> int:
     with SessionLocal() as session:
         stmt = pg_insert(NccplSignal).values(rows)
         stmt = stmt.on_conflict_do_nothing(index_elements=["source", "doc_id"])
+        session.execute(stmt)
+        session.commit()
+    return len(rows)
+
+
+def save_insider_transactions(insider: dict) -> int:
+    """Persist row-level insider disclosure filings.
+
+    Idempotent on `doc_key` — uses PSX doc_id when available, falls back to
+    a hash of (symbol, date, title, action, person) so re-runs don't duplicate
+    rows for filings that lack a doc_id. Rows missing a symbol are skipped.
+    Symbols not yet in the `stocks` table are also skipped to avoid breaking
+    the FK constraint (the next PSX scrape will create them)."""
+    txs = (insider or {}).get("transactions") or []
+    if not txs:
+        return 0
+
+    now = datetime.now(timezone.utc)
+
+    with SessionLocal() as session:
+        known = {s for (s,) in session.query(Stock.symbol).all()}
+
+    rows: list[dict] = []
+    for t in txs:
+        sym = (t.get("symbol") or "").strip().upper()
+        if not sym or sym not in known:
+            continue
+        doc_id = (t.get("doc_id") or "").strip()
+        doc_key = doc_id or _hash(
+            sym,
+            t.get("date") or "",
+            t.get("title") or "",
+            t.get("action") or "",
+            t.get("person") or "",
+        )
+        rows.append({
+            "doc_key":          doc_key[:96],
+            "symbol":           sym,
+            "company":          (t.get("company") or "")[:255] or None,
+            "title":            t.get("title") or None,
+            "filed_date":       (t.get("date") or "")[:32] or None,
+            "transaction_date": (t.get("transaction_date") or "")[:32] or None,
+            "action":           (t.get("action") or "UNKNOWN")[:16],
+            "person":           (t.get("person") or "")[:255] or None,
+            "role":             (t.get("role") or "")[:128] or None,
+            "quantity":         int(t.get("quantity") or 0) or None,
+            "price":            float(t.get("price") or 0) or None,
+            "value":            float(t.get("value") or 0) or None,
+            "market":           (t.get("market") or "")[:16] or None,
+            "signal_strength":  (t.get("signal_strength") or "")[:16] or None,
+            "doc_id":           doc_id[:64] or None,
+            "pdf_url":          t.get("pdf_url") or None,
+            "gif_url":          t.get("gif_url") or None,
+            "ocr_source":       (t.get("ocr_source") or "")[:32] or None,
+            "filed_at":         now,
+        })
+
+    if not rows:
+        return 0
+
+    with SessionLocal() as session:
+        stmt = pg_insert(NccplInsiderTransaction).values(rows)
+        stmt = stmt.on_conflict_do_nothing(index_elements=["doc_key"])
         session.execute(stmt)
         session.commit()
     return len(rows)
@@ -454,6 +520,31 @@ def update_pick_outcomes(psx_data: dict) -> int:
             session.add(o)
         session.commit()
     return touched
+
+
+def save_posts(posts: dict, report_id: uuid.UUID | None = None) -> int:
+    """Persist generated distribution posts. `posts` maps channel -> content.
+
+    One row per channel per generation; the read layer surfaces the latest per
+    channel. Replaces the posts/*.txt files.
+    """
+    rows = []
+    for channel, content in (posts or {}).items():
+        if not content:
+            continue
+        rows.append(Post(
+            id=uuid.uuid4(),
+            report_id=report_id,
+            channel=channel[:24],
+            content=content,
+        ))
+    if not rows:
+        return 0
+    with SessionLocal() as session:
+        for r in rows:
+            session.add(r)
+        session.commit()
+    return len(rows)
 
 
 # ─── Convenience wrapper used by callers ──────────────────────────

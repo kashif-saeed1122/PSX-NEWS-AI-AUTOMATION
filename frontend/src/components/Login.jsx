@@ -1,103 +1,139 @@
 import { useState } from 'react'
-import { TrendingUp, Lock, User, Loader2, AlertCircle } from 'lucide-react'
 import { api } from '../api'
 
-export default function Login({ onLogin }) {
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
-  const [loading, setLoading]   = useState(false)
-  const [error, setError]       = useState('')
+export default function Login({ onLogin, onSwitchToSignup }) {
+  const [identifier, setIdentifier] = useState('')
+  const [password, setPassword]     = useState('')
+  const [loading, setLoading]       = useState(false)
+  const [error, setError]           = useState('')
 
   async function handleSubmit(e) {
     e.preventDefault()
-    if (!username || !password) return
+    if (!identifier || !password) return
     setLoading(true)
     setError('')
     try {
-      const data = await api.login(username, password)
-      onLogin(data.access_token)
+      const data = await api.login(identifier, password)
+      onLogin(data)
     } catch (err) {
-      setError(err.message || 'Login failed')
+      setError(err.message || 'Access denied')
     } finally {
       setLoading(false)
     }
   }
 
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
-      {/* Background glow */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute top-1/4 left-1/2 -translate-x-1/2 w-96 h-96 bg-emerald-600/10 rounded-full blur-3xl" />
-      </div>
+  const issue = new Date().toLocaleDateString('en-GB', {
+    day: '2-digit', month: 'long', year: 'numeric',
+  })
 
-      <div className="relative w-full max-w-md">
-        {/* Logo */}
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-16 h-16 bg-emerald-600/20 border border-emerald-600/40 rounded-2xl mb-4">
-            <TrendingUp className="w-8 h-8 text-emerald-400" />
-          </div>
-          <h1 className="text-2xl font-bold text-white">PSX Automation</h1>
-          <p className="text-slate-400 text-sm mt-1">Dashboard & Analysis Platform</p>
+  return (
+    <div className="min-h-screen bg-ink text-ivory noise grid grid-cols-1 lg:grid-cols-[1.3fr_1fr]">
+      {/* ─── LEFT — Editorial masthead ─────────────────────── */}
+      <section className="relative px-8 lg:px-20 py-12 lg:py-16 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-smoke">
+        {/* Header strip */}
+        <header className="flex items-end justify-between editorial-rule-double anim-rise">
+          <div className="eyebrow-ivory">VOL · I &nbsp;/&nbsp; ISSUE 01</div>
+          <div className="eyebrow">{issue}</div>
+        </header>
+
+        {/* The headline */}
+        <div className="py-8 lg:py-12 max-w-3xl">
+          <div className="eyebrow-vine mb-6 anim-rise delay-1">PSX TRADING DESK</div>
+          <h1 className="masthead anim-press">
+            Most tipsters won't show you their losers.
+            <span className="block mt-3 italic font-display font-light" style={{ color: 'var(--ghost)' }}>
+              We do.
+            </span>
+          </h1>
+          <p className="mt-8 max-w-xl text-ghost text-base leading-relaxed anim-rise delay-3">
+            Daily Conventional <span className="text-ivory">·</span> Shariah picks. Built for the Pakistan
+            Stock Exchange. Reasoning chains on every call. Insider &amp; foreign flows tracked from NCCPL.
+            Track record visible — every call, every day.
+          </p>
         </div>
 
-        {/* Card */}
-        <div className="card p-8">
-          <h2 className="text-lg font-semibold text-white mb-6">Sign in to your account</h2>
-
-          {error && (
-            <div className="flex items-center gap-2 bg-red-900/30 border border-red-700/50 text-red-400 rounded-lg px-3 py-2 mb-4 text-sm">
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
+        {/* Bottom stat strip */}
+        <footer className="anim-rise delay-4">
+          <div className="editorial-rule mb-4" />
+          <div className="grid grid-cols-3 gap-6 font-mono text-ivory">
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1.5">Username</label>
-              <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <input
-                  type="text"
-                  value={username}
-                  onChange={e => setUsername(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-600 rounded-lg pl-9 pr-3 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition"
-                  placeholder="admin"
-                  autoComplete="username"
-                  autoFocus
-                />
-              </div>
+              <div className="eyebrow mb-1">UNIVERSE</div>
+              <div className="text-2xl tracking-tight">480<span className="text-mute text-sm">/PSX</span></div>
+            </div>
+            <div>
+              <div className="eyebrow mb-1">PICKS · DAILY</div>
+              <div className="text-2xl tracking-tight">10<span className="text-mute text-sm"> + 10</span></div>
+            </div>
+            <div>
+              <div className="eyebrow mb-1">PORTFOLIOS</div>
+              <div className="text-2xl tracking-tight">CONV<span className="text-mute text-sm"> · SHR</span></div>
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      {/* ─── RIGHT — Form panel ─────────────────────────── */}
+      <section className="px-8 lg:px-14 py-12 lg:py-16 flex flex-col justify-center">
+        <div className="max-w-sm w-full mx-auto">
+          <div className="eyebrow-vine mb-3 anim-rise">ACCESS</div>
+          <h2 className="font-display font-bold text-3xl tracking-tight mb-1 anim-rise delay-1">
+            Enter the trading desk.
+          </h2>
+          <p className="text-mute text-sm mb-10 anim-rise delay-2">
+            Internal access only · admin / admin123 by default.
+          </p>
+
+          <form onSubmit={handleSubmit} className="space-y-7 anim-rise delay-3">
+            <div>
+              <label className="field-label">Email or phone</label>
+              <input
+                type="text"
+                value={identifier}
+                onChange={e => setIdentifier(e.target.value)}
+                className="field"
+                placeholder="you@desk.pk"
+                autoComplete="username"
+                autoFocus
+              />
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-slate-300 mb-1.5">Password</label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
-                <input
-                  type="password"
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-600 rounded-lg pl-9 pr-3 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition"
-                  placeholder="••••••••"
-                  autoComplete="current-password"
-                />
-              </div>
+              <label className="field-label">Password</label>
+              <input
+                type="password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                className="field"
+                placeholder="••••••••"
+                autoComplete="current-password"
+              />
             </div>
+
+            {error && (
+              <div className="font-mono text-xs uppercase tracking-wider" style={{ color: 'var(--rust)' }}>
+                &gt; {error}
+              </div>
+            )}
 
             <button
               type="submit"
-              disabled={loading || !username || !password}
-              className="w-full btn-primary justify-center py-2.5 mt-2"
+              disabled={loading || !identifier || !password}
+              className="btn btn-primary w-full justify-center"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-              {loading ? 'Signing in…' : 'Sign in'}
+              {loading ? 'Authenticating…' : 'Sign in →'}
             </button>
           </form>
 
-          <p className="text-xs text-slate-500 text-center mt-4">
-            Default: admin / admin123 (set via ADMIN_USERNAME / ADMIN_PASSWORD in .env)
+          <div className="mt-8 anim-rise delay-4 flex items-baseline justify-between">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-mute">No account?</span>
+            <button onClick={onSwitchToSignup} className="btn-ghost text-xs">Sign up →</button>
+          </div>
+
+          <p className="font-mono text-[10px] uppercase tracking-wider text-mute mt-12 anim-rise delay-5">
+            Disclosure · For educational purposes only. Not financial advice.
           </p>
         </div>
-      </div>
+      </section>
     </div>
   )
 }

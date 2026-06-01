@@ -1,7 +1,15 @@
-const BASE = ''  // proxied via Vite to http://localhost:8000
+// In dev, BASE='' so requests hit the Vite proxy (see vite.config.js).
+// In production (Cloudflare Pages), set VITE_API_BASE to your backend URL,
+// e.g. VITE_API_BASE=https://psx-dashboard-api.fly.dev
+const BASE = import.meta.env.VITE_API_BASE || ''
 
 export function getToken() {
   return localStorage.getItem('psx_token')
+}
+
+/** True if the logged-in user is a platform admin (set from /auth/me + login). */
+export function isAdmin() {
+  return localStorage.getItem('psx_is_admin') === 'true'
 }
 
 async function request(path, options = {}) {
@@ -28,8 +36,9 @@ async function request(path, options = {}) {
 
 export const api = {
   // ── Auth ──────────────────────────────────────────────────────
-  login(username, password) {
-    const body = new URLSearchParams({ username, password })
+  /** OAuth2 password flow — `username` accepts email OR phone. */
+  login(identifier, password) {
+    const body = new URLSearchParams({ username: identifier, password })
     return fetch(BASE + '/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -41,6 +50,82 @@ export const api = {
       }
       return res.json()
     })
+  },
+
+  signup({ email, password, name, phone }) {
+    return fetch(BASE + '/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password, name, phone }),
+    }).then(async res => {
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.detail || 'Signup failed')
+      }
+      return res.json()
+    })
+  },
+
+  me()                  { return request('/auth/me') },
+
+  // ── Subscriptions + Payments ──────────────────────────────────
+  getTiers()            { return fetch(BASE + '/subscriptions/tiers').then(r => r.json()) },
+  getMySubscription()   { return request('/subscriptions/me') },
+  startTrial()          { return request('/subscriptions/start-trial', { method: 'POST' }) },
+  initiatePayment(tier, method, months = 1) {
+    return request('/payments/initiate', {
+      method: 'POST',
+      body: JSON.stringify({ tier, method, months }),
+    })
+  },
+  confirmPayment(txn_ref, tier, months = 1) {
+    return request('/payments/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ txn_ref, tier, months }),
+    })
+  },
+  /** Admin — list pending payments from OTHER users. */
+  getPendingPayments() { return request('/payments/pending') },
+
+  // ── Favorites ─────────────────────────────────────────────────
+  getFavorites()          { return request('/favorites') },
+  addFavorite(symbol)     { return request(`/favorites/${symbol}`, { method: 'POST' }) },
+  removeFavorite(symbol)  { return request(`/favorites/${symbol}`, { method: 'DELETE' }) },
+
+  // ── Admin — user management ───────────────────────────────────
+  getUsers()           { return request('/admin/users') },
+
+  // ── Admin — LLM config ────────────────────────────────────────
+  getLlmConfig()       { return request('/admin/llm') },
+  setLlmDefault(provider, model, caps = {}) {
+    return request('/admin/llm', {
+      method: 'POST',
+      body: JSON.stringify({ provider, model, ...caps }),
+    })
+  },
+  setUserLlm(userId, provider, model) {
+    return request(`/admin/users/${userId}/llm`, {
+      method: 'POST',
+      body: JSON.stringify({ provider: provider || null, model: model || null }),
+    })
+  },
+  setUserTier(userId, tier) {
+    return request(`/admin/users/${userId}/tier`, {
+      method: 'POST',
+      body: JSON.stringify({ tier }),
+    })
+  },
+  setUserAdmin(userId, is_admin) {
+    return request(`/admin/users/${userId}/admin`, {
+      method: 'POST',
+      body: JSON.stringify({ is_admin }),
+    })
+  },
+  /** User's own payment history. */
+  getMyPayments()      { return request('/payments/me') },
+  /** Cancel one of your own pending payments. */
+  cancelPayment(payment_id) {
+    return request(`/payments/cancel/${payment_id}`, { method: 'POST' })
   },
 
   // ── Data ──────────────────────────────────────────────────────
@@ -59,7 +144,7 @@ export const api = {
   openPipelineSSE(mode = 'full') {
     const token = getToken()
     return new EventSource(
-      `/pipeline/run?token=${encodeURIComponent(token)}&mode=${mode}`
+      `${BASE}/pipeline/run?token=${encodeURIComponent(token)}&mode=${mode}`
     )
   },
 
@@ -81,6 +166,12 @@ export const api = {
 
   /** OHLCV + TA for a symbol. timeframe: 1D|1W|1M|3M|1Y */
   getHistorical(symbol, timeframe)  { return request(`/stocks/historical/${symbol}?timeframe=${timeframe}`) },
+
+  /** Per-stock news split (no AI). `company` improves headline matching. */
+  getStockNews(symbol, company = '') {
+    const q = company ? `?company=${encodeURIComponent(company)}` : ''
+    return request(`/stocks/${symbol}/news${q}`)
+  },
 
   /** GPT trader-mindset analysis for a stock. */
   analyzeStock(symbol)              {

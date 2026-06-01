@@ -1,0 +1,30 @@
+{
+  // Cloudflare Worker + Container config for the PSX backend.
+  // Docs: https://developers.cloudflare.com/containers/
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "psx-dashboard-api",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-10-01",
+
+  // The container is built from your Dockerfile and run by Cloudflare.
+  // instance_type "standard-1" = 4 GiB RAM / 8 GB disk — needed for Chromium +
+  // pandas + crewai. Bump to "standard-2" if your image exceeds 8 GB on disk.
+  "containers": [
+    {
+      "class_name": "Backend",
+      "image": "./Dockerfile",
+      "instance_type": "standard-1",
+      "max_instances": 1
+    }
+  ],
+
+  // The Container class is backed by a Durable Object (Cloudflare's requirement).
+  "durable_objects": {
+    "bindings": [
+      { "name": "BACKEND", "class_name": "Backend" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Backend"] }
+  ]
+}

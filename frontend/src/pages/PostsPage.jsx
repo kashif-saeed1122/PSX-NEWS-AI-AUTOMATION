@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Send, RefreshCw, Loader2, AlertCircle, Facebook, FileText, Users, Crown } from 'lucide-react'
 import { api } from '../api'
 import PostsViewer from '../components/PostsViewer'
+import PaywallStub, { tierAtLeast } from '../components/PaywallStub'
 
 const CHANNELS = [
   {
@@ -55,6 +56,17 @@ export default function PostsPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState('')
   const [tab, setTab]         = useState('facebook')
+
+  // BASIC-tier required: distribution content is what subscribers actually pay for.
+  if (!tierAtLeast('basic')) {
+    return (
+      <PaywallStub
+        required="basic"
+        pageLabel="Distribution"
+        reason="Distribution is the channel-ready content the AI Content Writer produces — Facebook teaser, Free WhatsApp message, Paid WhatsApp full report. Reshareable, ready to send."
+      />
+    )
+  }
 
   function load() {
     setLoading(true); setError('')

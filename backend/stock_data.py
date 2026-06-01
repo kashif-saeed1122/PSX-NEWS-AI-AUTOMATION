@@ -63,77 +63,17 @@ def _store(key: str, data: dict):
 
 # ── PSX portal today-candle injection ─────────────────────────────────────────
 
-_PSX_JSON = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "data", "04_psx_data_portal.json",
-)
-
 def _psx_today_candle(symbol: str) -> dict | None:
     """
-    Read the PSX portal JSON (already on disk) and return today's OHLCV candle
-    for `symbol`, or None if not found / market not open yet.
-
-    PSX portal field names vary — we handle common variants.
+    Return the latest stored OHLCV candle for `symbol` from the DB
+    (stock_prices), or None if not found. yfinance lags PSX by a day; the DB
+    holds the freshest scraped session, which we stitch onto the chart.
     """
     try:
-        if not os.path.exists(_PSX_JSON):
-            return None
-        with open(_PSX_JSON, encoding="utf-8") as f:
-            psx = json.load(f)
-
-        stocks = psx.get("all_stocks", [])
-        sym_upper = symbol.upper()
-
-        for s in stocks:
-            # Symbol field can be "SYMBOL", "symbol", or unnamed col_0
-            raw_sym = (
-                s.get("SYMBOL") or s.get("Symbol") or s.get("symbol") or
-                s.get("col_0") or ""
-            ).strip().upper()
-
-            if raw_sym != sym_upper:
-                continue
-
-            def _f(*keys):
-                for k in keys:
-                    v = s.get(k)
-                    if v is not None:
-                        try:
-                            return float(str(v).replace(",", ""))
-                        except (ValueError, TypeError):
-                            pass
-                return None
-
-            open_  = _f("OPEN",    "Open",    "open")
-            high   = _f("HIGH",    "High",    "high")
-            low    = _f("LOW",     "Low",     "low")
-            close  = _f("CURRENT", "Current", "current", "CLOSE", "Close", "close",
-                        "LDCP",   "Ldcp",    "ldcp")   # LDCP = last day closing price
-            volume = _f("VOLUME",  "Volume",  "volume", "VOL")
-
-            if not close:
-                return None
-
-            # Use LDCP as previous-close reference; if OPEN is missing use close
-            if not open_:
-                open_ = close
-            if not high or high < close:
-                high = close
-            if not low or low > close:
-                low = close
-
-            today_str = date.today().strftime("%Y-%m-%d")
-            return {
-                "time":   today_str,
-                "open":   round(open_, 2),
-                "high":   round(high,  2),
-                "low":    round(low,   2),
-                "close":  round(close, 2),
-                "volume": int(volume or 0),
-            }
+        from db import reads
+        return reads.today_candle(symbol)
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _inject_today(ohlcv: list, symbol: str, daily: bool) -> list:

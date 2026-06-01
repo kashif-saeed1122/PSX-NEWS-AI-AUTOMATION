@@ -1,0 +1,33 @@
+# Core
+python-dotenv>=1.0.0
+openai>=2.0.0
+# Optional — only needed if an admin selects the Anthropic provider (lazy-imported).
+anthropic>=0.40.0
+requests>=2.31.0
+feedparser>=6.0.10
+beautifulsoup4>=4.12.0
+
+# Backend
+fastapi>=0.111.0
+uvicorn[standard]>=0.30.0
+python-jose[cryptography]>=3.3.0
+python-multipart>=0.0.9
+
+# Stock data & technical analysis
+yfinance>=0.2.40
+pandas-ta>=0.3.14b
+pandas>=2.0.0
+playwright>=1.46.0
+
+# Agent crew (CrewAI 1.14+ supports openai>=2.x)
+crewai>=1.14.0
+crewai-tools>=1.14.0
+pydantic>=2.11.0
+
+# Database
+sqlalchemy>=2.0.30
+alembic>=1.13.0
+psycopg2-binary>=2.9.9
+
+# Auth
+bcrypt>=4.0.0

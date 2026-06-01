@@ -5,6 +5,7 @@ import {
   RefreshCw, Activity, AlertCircle, Zap
 } from 'lucide-react'
 import { api } from '../api'
+import PaywallStub, { tierAtLeast } from '../components/PaywallStub'
 
 const STEP_LABELS = {
   full:    ['Fetch Data', 'News Agent', 'Trading Agent', 'Format Posts', 'Facebook', 'WhatsApp'],
@@ -114,6 +115,18 @@ export default function PipelinePage({ status, onStatusRefresh }) {
   const [pipelineErr, setPipeErr] = useState('')
   const [expanded, setExpanded]   = useState({})
   const esRef                     = useRef(null)
+
+  // PRO-tier required: triggering fresh analysis runs the 4-agent crew end-to-end
+  // and burns OpenAI tokens — restricted to paying admins.
+  if (!tierAtLeast('pro')) {
+    return (
+      <PaywallStub
+        required="pro"
+        pageLabel="Run Pipeline"
+        reason="Triggering a fresh analysis run spins up the full 4-agent CrewAI crew end-to-end — fetch + dedupe + scout + pick + write. PRO subscribers get on-demand runs; the daily run is shared with all tiers."
+      />
+    )
+  }
 
   useEffect(() => {
     if (!running) setSteps(initSteps(mode))

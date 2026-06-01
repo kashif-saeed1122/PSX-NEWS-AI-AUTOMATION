@@ -19,12 +19,14 @@ from datetime import datetime, timedelta, timezone
 from openai import OpenAI
 from dotenv import load_dotenv
 
-# Dual-write to Postgres alongside the JSON-based path.
+# Postgres is the system of record — news is read from db.reads.
 try:
     from db.repository import save_pipeline_run, save_news_briefing, safe
+    from db import reads
     _DB_ENABLED = True
 except Exception:
     _DB_ENABLED = False
+    reads = None
     def safe(fn, *a, **k): pass  # noqa
 
 load_dotenv()
@@ -116,64 +118,18 @@ JSON schema:
 # ── DATA LOADER ──────────────────────────────────────────────────
 
 def load_raw_news(days_back: int = 1) -> list:
-    """Load yesterday's news from all JSON source files."""
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
-    articles = []
-
-    sources = [
-        ("01_google_news.json",     "articles"),
-        ("02_dawn_business.json",   "rss.articles"),
-        ("03_profit_pakistan.json", "rss.articles"),
-    ]
-
-    for filename, path_key in sources:
-        filepath = os.path.join(DATA_DIR, filename)
-        if not os.path.exists(filepath):
-            logger.warning(f"Missing: {filepath}")
-            continue
-        try:
-            with open(filepath, encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as e:
-            logger.warning(f"Could not read {filepath}: {e}")
-            continue
-
-        # Navigate nested key path
-        obj = data
-        for key in path_key.split("."):
-            obj = obj.get(key, {}) if isinstance(obj, dict) else {}
-
-        source_name = data.get("source", filename)
-        raw_list    = obj if isinstance(obj, list) else []
-
-        for a in raw_list:
-            pub_raw = a.get("published") or a.get("date") or ""
-            include = True
-            try:
-                from email.utils import parsedate_to_datetime
-                include = parsedate_to_datetime(pub_raw) >= cutoff
-            except Exception:
-                pass  # include if date cannot be parsed
-
-            if include and a.get("title"):
-                articles.append({
-                    "source":  source_name,
-                    "title":   a.get("title", "").strip(),
-                    "summary": a.get("summary", "")[:500].strip(),
-                    "date":    pub_raw,
-                })
-
-        # Direct-scraped headlines
-        for h in data.get("direct_scrape", {}).get("headlines", []):
-            if h and len(h) > 15:
-                articles.append({
-                    "source":  source_name + " (headline)",
-                    "title":   h.strip(),
-                    "summary": "",
-                    "date":    "",
-                })
-
-    logger.info(f"News agent loaded {len(articles)} articles (last {days_back} day)")
+    """Load recent news from the DB (news_articles), newest first."""
+    if reads is None:
+        logger.warning("DB layer unavailable — no news loaded")
+        return []
+    rows = reads.recent_news_flat(days=days_back)
+    articles = [{
+        "source":  a.get("source", ""),
+        "title":   (a.get("title") or "").strip(),
+        "summary": (a.get("summary") or "")[:500].strip(),
+        "date":    a.get("date", ""),
+    } for a in rows if a.get("title")]
+    logger.info(f"News agent loaded {len(articles)} articles from DB (last {days_back} day)")
     return articles
 
 

@@ -11,7 +11,8 @@ Runs the full PSX analysis pipeline from a single command:
   STEP 6  Paid WhatsApp            (full report — 40 picks, targets, stop-loss)
 
 Usage:
-    python run_analysis.py                  # full run
+    python run_analysis.py                  # full run (legacy single-prompt agents)
+    python run_analysis.py --use-agents     # use the new CrewAI 4-agent crew
     python run_analysis.py --dry-run        # skip all sends, just print
     python run_analysis.py --no-fetch       # skip fetch, use existing data files
     python run_analysis.py --no-fb          # skip Facebook post
@@ -65,10 +66,11 @@ def _banner(step: str, total: int, label: str):
 
 def run_pipeline(fetch: bool = True, dry_run: bool = False,
                  skip_fb: bool = False, skip_free_wa: bool = False,
-                 skip_paid_wa: bool = False) -> bool:
+                 skip_paid_wa: bool = False, use_agents: bool = False) -> bool:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"\n{'='*65}")
-    print(f"  PSX MULTI-AGENT ANALYSIS PIPELINE")
+    pipeline_label = "CrewAI 4-AGENT" if use_agents else "LEGACY SINGLE-PROMPT"
+    print(f"  PSX MULTI-AGENT ANALYSIS PIPELINE  [{pipeline_label}]")
     print(f"  {ts}")
     print(f"{'='*65}")
 
@@ -77,7 +79,7 @@ def run_pipeline(fetch: bool = True, dry_run: bool = False,
 
     if fetch:
         try:
-            import fetch_and_save as fas
+            from scrapers import fetch_and_save as fas
             fas.TIMESTAMP = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             scraped = {}
             scraped["Google News"]     = fas.fetch_google_news()
@@ -92,95 +94,139 @@ def run_pipeline(fetch: bool = True, dry_run: bool = False,
     else:
         print("[STEP 1] Skipped — using existing data files.")
 
-    # ── STEP 2: News Agent ────────────────────────────────────────
-    _banner(2, 6, "News Analyst Agent — extracting key stories")
+    # ── STEP 2-3: News + Trading (CrewAI crew or legacy agents) ──
+    crew_content_bundle = None  # filled when --use-agents is on
 
-    try:
-        from news_agent import run_news_analysis
-        news_briefing = run_news_analysis(days_back=1)
-
-        print(f"\n  Sentiment  : {news_briefing.get('overall_sentiment','N/A')}")
-        print(f"  Reasoning  : {news_briefing.get('sentiment_reasoning','')[:100]}")
-        stories = news_briefing.get("top_stories", [])
-        print(f"  Stories    : {len(stories)} extracted")
-        for s in stories[:5]:
-            impact_icon = {"POSITIVE": "[+]", "NEGATIVE": "[-]", "NEUTRAL": "[ ]"}.get(
-                s.get("impact", ""), "[ ]"
+    if use_agents:
+        _banner("2-3", 6, "CrewAI 4-AGENT CREW — News + Scout + Picker + Writer")
+        try:
+            from agents.crew import run_psx_pipeline
+            crew_out = run_psx_pipeline(
+                free_wa_link=FREE_WA_GROUP_LINK,
+                paid_channel_link=PAID_CHANNEL_LINK,
+                days_back=1,
+                save_history=True,
             )
-            print(f"    {impact_icon} {s.get('headline','')[:75]}")
+            news_briefing       = crew_out["news_briefing"]
+            report              = crew_out["trading_report"]
+            crew_content_bundle = crew_out["content_bundle"]
 
-        print(f"\n[STEP 2] News analysis complete. "
-              f"Tokens: {news_briefing.get('_meta',{}).get('tokens_used','N/A')}")
+            stories = news_briefing.get("top_stories", [])
+            print(f"\n  Sentiment  : {news_briefing.get('overall_sentiment','N/A')}")
+            print(f"  Stories    : {len(stories)} extracted (deduped)")
+            scout = crew_out.get("_scout_summary", {})
+            print(f"  Scout      : {scout.get('bullish_n', 0)} bullish / {scout.get('bearish_n', 0)} bearish")
+            print(f"  Top sectors: {', '.join(scout.get('top_sectors', []))}")
+            print(f"  Total tok  : {crew_out.get('tokens_used', 0)}")
 
-    except Exception as e:
-        logger.error(f"News agent failed: {e}", exc_info=True)
-        print(f"[ERROR] News agent failed: {e}")
-        return False
+            date_str    = datetime.now().strftime("%Y%m%d_%H%M")
+            report_path = os.path.join(_DATA_DIR, "reports", f"report_{date_str}.json")
+            with open(report_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    {"news_briefing": news_briefing, "trading_report": report},
+                    f, ensure_ascii=False, indent=2,
+                )
+        except Exception as e:
+            logger.error(f"CrewAI pipeline failed: {e}", exc_info=True)
+            print(f"[ERROR] CrewAI pipeline failed: {e}")
+            return False
+    else:
+        # ── STEP 2: News Agent (legacy) ───────────────────────────
+        _banner(2, 6, "News Analyst Agent — extracting key stories")
 
-    # ── STEP 3: Trading Agent ─────────────────────────────────────
-    _banner(3, 6, "Trading Analyst Agent — 10 BUY + 10 AVOID")
+        try:
+            from legacy_agents.news_agent import run_news_analysis
+            news_briefing = run_news_analysis(days_back=1)
 
-    try:
-        from trading_agent import run_trading_analysis
-        report = run_trading_analysis(news_briefing, save_history=True)
+            print(f"\n  Sentiment  : {news_briefing.get('overall_sentiment','N/A')}")
+            print(f"  Reasoning  : {news_briefing.get('sentiment_reasoning','')[:100]}")
+            stories = news_briefing.get("top_stories", [])
+            print(f"  Stories    : {len(stories)} extracted")
+            for s in stories[:5]:
+                impact_icon = {"POSITIVE": "[+]", "NEGATIVE": "[-]", "NEUTRAL": "[ ]"}.get(
+                    s.get("impact", ""), "[ ]"
+                )
+                print(f"    {impact_icon} {s.get('headline','')[:75]}")
 
-        date_str    = datetime.now().strftime("%Y%m%d_%H%M")
-        report_path = os.path.join(_DATA_DIR, "reports", f"report_{date_str}.json")
-        with open(report_path, "w", encoding="utf-8") as f:
-            json.dump({"news_briefing": news_briefing, "trading_report": report},
-                      f, ensure_ascii=False, indent=2)
+            print(f"\n[STEP 2] News analysis complete. "
+                  f"Tokens: {news_briefing.get('_meta',{}).get('tokens_used','N/A')}")
 
-        overview    = report.get("market_overview", {})
-        conv        = report.get("conventional_portfolio", {})
-        shar        = report.get("shariah_portfolio", {})
-        conv_buys   = conv.get("buy_picks", [])
-        conv_avoids = conv.get("avoid_picks", [])
-        shar_buys   = shar.get("buy_picks", [])
-        shar_avoids = shar.get("avoid_picks", [])
+        except Exception as e:
+            logger.error(f"News agent failed: {e}", exc_info=True)
+            print(f"[ERROR] News agent failed: {e}")
+            return False
 
-        print(f"\n  Bias       : {overview.get('session_bias','N/A')}")
-        print(f"  KSE-100    : {overview.get('kse100_level','N/A')} ({overview.get('kse100_change_pct','N/A')})")
-        print(f"  KMI-30     : {overview.get('kmi30_level','N/A')}")
+        # ── STEP 3: Trading Agent (legacy) ────────────────────────
+        _banner(3, 6, "Trading Analyst Agent — 10 BUY + 10 AVOID")
 
-        print(f"\n  [CONVENTIONAL] BUY picks ({len(conv_buys)}):")
-        for b in conv_buys:
-            sc = "[S]" if b.get("shariah_compliant") else "   "
-            print(f"    {b.get('rank',''):>2}.  {sc} {b.get('symbol',''):8s}  "
-                  f"Rs{b.get('current_price','?'):>8s}  -> Rs{b.get('target_price','?')}  "
-                  f"[{b.get('confidence','')}]")
+        try:
+            from legacy_agents.trading_agent import run_trading_analysis
+            report = run_trading_analysis(news_briefing, save_history=True)
 
-        print(f"\n  [CONVENTIONAL] AVOID picks ({len(conv_avoids)}):")
-        for a in conv_avoids:
-            print(f"    {a.get('rank',''):>2}.       {a.get('symbol',''):8s}  Rs{a.get('current_price','?'):>8s}")
+            date_str    = datetime.now().strftime("%Y%m%d_%H%M")
+            report_path = os.path.join(_DATA_DIR, "reports", f"report_{date_str}.json")
+            with open(report_path, "w", encoding="utf-8") as f:
+                json.dump({"news_briefing": news_briefing, "trading_report": report},
+                          f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.error(f"Trading agent failed: {e}", exc_info=True)
+            print(f"[ERROR] Trading agent failed: {e}")
+            return False
 
-        print(f"\n  [SHARIAH KMI] BUY picks ({len(shar_buys)}):")
-        for b in shar_buys:
-            print(f"    {b.get('rank',''):>2}.  {b.get('symbol',''):8s}  "
-                  f"Rs{b.get('current_price','?'):>8s}  -> Rs{b.get('target_price','?')}  "
-                  f"[{b.get('confidence','')}]  ({b.get('kmi_index','')})")
+    # ── Print summary (works for both pipelines) ──────────────────
+    overview    = report.get("market_overview", {})
+    conv        = report.get("conventional_portfolio", {})
+    shar        = report.get("shariah_portfolio", {})
+    conv_buys   = conv.get("buy_picks", [])
+    conv_avoids = conv.get("avoid_picks", [])
+    shar_buys   = shar.get("buy_picks", [])
+    shar_avoids = shar.get("avoid_picks", [])
 
-        print(f"\n  [SHARIAH KMI] AVOID picks ({len(shar_avoids)}):")
-        for a in shar_avoids:
-            print(f"    {a.get('rank',''):>2}.  {a.get('symbol',''):8s}  Rs{a.get('current_price','?'):>8s}")
+    print(f"\n  Bias       : {overview.get('session_bias','N/A')}")
+    print(f"  KSE-100    : {overview.get('kse100_level','N/A')} ({overview.get('kse100_change_pct','N/A')})")
+    print(f"  KMI-30     : {overview.get('kmi30_level','N/A')}")
 
-        print(f"\n  Tokens used: {report.get('tokens_used','N/A')}")
-        print(f"  Saved to   : {report_path}")
-        print(f"\n[STEP 3] Trading analysis complete.")
+    print(f"\n  [CONVENTIONAL] BUY picks ({len(conv_buys)}):")
+    for b in conv_buys:
+        sc = "[S]" if b.get("shariah_compliant") else "   "
+        print(f"    {b.get('rank',''):>2}.  {sc} {b.get('symbol',''):8s}  "
+              f"Rs{b.get('current_price','?'):>8s}  -> Rs{b.get('target_price','?')}  "
+              f"[{b.get('confidence','')}]")
 
-    except Exception as e:
-        logger.error(f"Trading agent failed: {e}", exc_info=True)
-        print(f"[ERROR] Trading agent failed: {e}")
-        return False
+    print(f"\n  [CONVENTIONAL] AVOID picks ({len(conv_avoids)}):")
+    for a in conv_avoids:
+        print(f"    {a.get('rank',''):>2}.       {a.get('symbol',''):8s}  Rs{a.get('current_price','?'):>8s}")
+
+    print(f"\n  [SHARIAH KMI] BUY picks ({len(shar_buys)}):")
+    for b in shar_buys:
+        print(f"    {b.get('rank',''):>2}.  {b.get('symbol',''):8s}  "
+              f"Rs{b.get('current_price','?'):>8s}  -> Rs{b.get('target_price','?')}  "
+              f"[{b.get('confidence','')}]  ({b.get('kmi_index','')})")
+
+    print(f"\n  [SHARIAH KMI] AVOID picks ({len(shar_avoids)}):")
+    for a in shar_avoids:
+        print(f"    {a.get('rank',''):>2}.  {a.get('symbol',''):8s}  Rs{a.get('current_price','?'):>8s}")
+
+    print(f"\n  Tokens used: {report.get('tokens_used','N/A')}")
+    print(f"  Saved to   : {report_path}")
+    print(f"\n[STEPS 2-3] Analysis complete.")
 
     # ── Format all 3 content tiers ────────────────────────────────
-    from content_formatter import (
-        format_facebook_post,
-        format_free_whatsapp_post,
-        format_paid_whatsapp_post,
-    )
-    fb_post       = format_facebook_post(report, news_briefing, FREE_WA_GROUP_LINK)
-    free_wa_post  = format_free_whatsapp_post(report, news_briefing, PAID_CHANNEL_LINK)
-    paid_wa_post  = format_paid_whatsapp_post(report, news_briefing)
+    if crew_content_bundle is not None:
+        # CrewAI Content Writer already produced channel-ready posts.
+        fb_post      = crew_content_bundle.get("facebook", "")
+        free_wa_post = crew_content_bundle.get("free_whatsapp", "")
+        paid_wa_post = crew_content_bundle.get("paid_whatsapp", "")
+        print("[CONTENT] Using CrewAI Content Writer output.")
+    else:
+        from legacy_agents.content_formatter import (
+            format_facebook_post,
+            format_free_whatsapp_post,
+            format_paid_whatsapp_post,
+        )
+        fb_post       = format_facebook_post(report, news_briefing, FREE_WA_GROUP_LINK)
+        free_wa_post  = format_free_whatsapp_post(report, news_briefing, PAID_CHANNEL_LINK)
+        paid_wa_post  = format_paid_whatsapp_post(report, news_briefing)
 
     # ── Save posts to disk ────────────────────────────────────────
     date_str = datetime.now().strftime("%Y%m%d_%H%M")
@@ -205,7 +251,7 @@ def run_pipeline(fetch: bool = True, dry_run: bool = False,
         print("-" * 60)
     else:
         try:
-            from fb_poster import post_to_facebook
+            from senders.fb_poster import post_to_facebook
             result = post_to_facebook(fb_post)
             if result["success"]:
                 print(f"[STEP 4] Facebook post published. ID: {result['post_id']}")
@@ -227,7 +273,7 @@ def run_pipeline(fetch: bool = True, dry_run: bool = False,
         print("-" * 60)
     else:
         try:
-            from whatsapp_sender import send_analysis_to_whatsapp
+            from senders.whatsapp_sender import send_analysis_to_whatsapp
             to = FREE_WHATSAPP_TO
             if not to:
                 print("[STEP 5] FREE_WHATSAPP_TO not set in .env — skipping.")
@@ -252,7 +298,7 @@ def run_pipeline(fetch: bool = True, dry_run: bool = False,
         print("-" * 60)
     else:
         try:
-            from whatsapp_sender import send_analysis_to_whatsapp
+            from senders.whatsapp_sender import send_analysis_to_whatsapp
             ok = send_analysis_to_whatsapp(paid_wa_post)
             if ok:
                 print("[STEP 6] Full report sent to paid subscribers.")
@@ -281,6 +327,8 @@ if __name__ == "__main__":
                         help="Skip free WhatsApp group message")
     parser.add_argument("--no-paid-wa",  action="store_true",
                         help="Skip paid WhatsApp send")
+    parser.add_argument("--use-agents",  action="store_true",
+                        help="Use the new CrewAI 4-agent crew instead of legacy single-prompt agents")
     args = parser.parse_args()
 
     ok = run_pipeline(
@@ -289,5 +337,6 @@ if __name__ == "__main__":
         skip_fb     = args.no_fb,
         skip_free_wa= args.no_free_wa,
         skip_paid_wa= args.no_paid_wa,
+        use_agents  = args.use_agents,
     )
     sys.exit(0 if ok else 1)

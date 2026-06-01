@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import PostsViewer from '../components/PostsViewer'
+import { WATCHLIST } from '../components/StockCharts'
 
 const SOURCES = [
   { key: 'google_news',     label: 'Google News',   color: 'text-blue-400',    dot: 'bg-blue-400',    active: 'border-blue-500' },
@@ -204,6 +205,22 @@ export default function NewsPage() {
   const [analyzing, setAnalyzing]   = useState(false)
   const [analyzeErr, setAnalyzeErr] = useState('')
   const [result, setResult]         = useState(null)
+  const [stockSel, setStockSel]     = useState(() => new Set())   // symbols for deep-dive
+
+  function toggleSymbol(sym) {
+    setStockSel(prev => {
+      const n = new Set(prev)
+      n.has(sym) ? n.delete(sym) : n.add(sym)
+      return n
+    })
+  }
+
+  function openDeepDive() {
+    if (!stockSel.size) return
+    window.dispatchEvent(new CustomEvent('psx:goto', {
+      detail: { page: 'deepdive', symbols: [...stockSel], articles: selected },
+    }))
+  }
 
   function load() {
     setLoading(true); setError('')
@@ -323,11 +340,51 @@ export default function NewsPage() {
               Select all primary
             </button>
             {selected.length > 0 && (
-              <button className="btn-ghost text-xs text-red-400 hover:text-red-300" onClick={() => setSelected([])}>
+              <button className="btn-ghost text-xs text-rust hover:text-ivory" onClick={() => setSelected([])}>
                 Clear
               </button>
             )}
           </div>
+        </div>
+
+        {/* Stock picker → Deep Dive */}
+        <div className="mt-3 pt-3 border-t border-slate-700">
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs text-slate-400">
+              Pick stocks for a Deep Dive {stockSel.size > 0 && <span className="text-emerald-400">· {stockSel.size}</span>}
+            </label>
+            <div className="flex items-center gap-3">
+              {stockSel.size > 0 && (
+                <button className="btn-ghost text-xs text-rust hover:text-ivory" onClick={() => setStockSel(new Set())}>
+                  Clear
+                </button>
+              )}
+              <button className="btn-primary text-sm" onClick={openDeepDive} disabled={!stockSel.size}>
+                Deep Dive → {stockSel.size || ''}
+              </button>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+            {WATCHLIST.map(sym => {
+              const on = stockSel.has(sym)
+              return (
+                <button
+                  key={sym}
+                  onClick={() => toggleSymbol(sym)}
+                  className={`font-mono text-xs uppercase tracking-wider pb-0.5 border-b-2 transition-colors ${
+                    on ? 'text-emerald-400 border-emerald-400' : 'text-slate-500 border-transparent hover:text-slate-300'
+                  }`}
+                >
+                  {on ? '✓ ' : ''}{sym}
+                </button>
+              )
+            })}
+          </div>
+          {stockSel.size > 0 && selected.length > 0 && (
+            <p className="text-xs text-slate-500 mt-2">
+              Your {selected.length} selected article{selected.length > 1 ? 's' : ''} will travel along to the Deep Dive page.
+            </p>
+          )}
         </div>
 
         {/* Custom analysis button + info */}
