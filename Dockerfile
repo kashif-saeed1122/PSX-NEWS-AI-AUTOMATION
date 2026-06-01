@@ -29,4 +29,4 @@ EXPOSE 8000
 # (_pipeline_lock) and SSE streaming, which assume one process. The Worker in
 # front pins all traffic to ONE container instance, so this stays correct.
 # `alembic upgrade head` is idempotent — safe to run on every container start.
-CMD ["sh", "-c", "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 1"]
+CMD ["sh", "-c", "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1"]
