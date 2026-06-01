@@ -1,9 +1,9 @@
 # PSX Dashboard — backend image
-# Uses the official Playwright Python image so the headless browser + all its
-# system libraries are already present (your scrapers in scrapers/fetch_and_save.py
-# need a real Chromium). The pinned tag should be >= the playwright version in
-# requirements.txt; `playwright install chromium` then fetches the matching browser.
-FROM mcr.microsoft.com/playwright/python:v1.47.0-jammy
+# Python 3.12 base: your deps (pandas 3.x, numba, pandas-ta 0.4.x) only publish
+# wheels for Python 3.11+, so an older base (e.g. Playwright's jammy image on
+# 3.10) fails with "No matching distribution". Chromium + its OS libs are added
+# below via `playwright install --with-deps`.
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -14,10 +14,10 @@ WORKDIR /app
 # Install Python deps first so Docker layer-caching skips this step when only
 # app code changes (much faster redeploys).
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && pip install --no-cache-dir -r requirements.txt
 
-# Make sure the Chromium build matches the installed playwright wheel.
-RUN playwright install chromium
+# Install Chromium AND the OS libraries it needs (apt) for the scrapers.
+RUN playwright install --with-deps chromium
 
 # App code
 COPY . .
