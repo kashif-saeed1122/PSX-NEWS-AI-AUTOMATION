@@ -134,9 +134,9 @@ flowchart TD
 
 **Tier 2 (expensive, narrow):** GPT-4o gets the survivors plus the news briefing, sector rotation context, and a learning digest of its own past accuracy. The prompt **mandates tool calls** — `get_stock_signals(symbol)` and `get_insider_history(symbol)` for every BUY — so the model must ground each pick in actual indicator and insider data rather than pattern-matching on ticker vibes (`max_iter=60` to accommodate ~40 tool round-trips). Output is a Pydantic-validated `TradingReport` with a per-pick 6-step reasoning chain and PSX-specific rules baked in (±7.5% circuit breakers, T+2 settlement, Shariah exclusion criteria).
 
-**Two implementations, one contract.** A legacy single-prompt path (`legacy_agents/`) and the CrewAI crew (`agents/`, config-driven via `agents.yaml`/`tasks.yaml` with prompt bodies in versioned `.md` files) emit the same report schema and dual-write to the same tables. The live web pipeline currently runs the legacy path; the crew runs via `run_analysis.py --use-agents`. Because outputs are contract-identical, the funnel can be promoted without touching the API or frontend.
+**One engine everywhere.** The CrewAI crew (`agents/`, config-driven via `agents.yaml`/`tasks.yaml` with prompt bodies in versioned `.md` files) is the production analysis engine for all three entry points: the web SSE pipeline, the custom-analysis endpoint (which injects hand-picked articles and an optional symbol-focus note into the same funnel), and the CLI. It began life as a contract-identical alternative to a legacy single-prompt path — same report schema, same tables — which made the swap a contained change and let the legacy path be deleted without touching the API or frontend. The crew loads all inputs DB-first (`db/reads.py`) and exposes a staged session (`PsxPipelineSession`: prepare → news → triage → report) so the SSE endpoint can stream progress between tiers.
 
-**Hard-won LLM lessons encoded here:** OpenAI structured outputs reject Pydantic length/range constraints and `List[dict]` fields, so schemas stay constraint-light; per-stage `max_tokens` budgets are explicit (triage 4k, news 8k, picker/writer 16k) because undersized caps throw `LengthFinishReasonError` mid-run; JSON-repair handles truncated responses in the legacy path.
+**Hard-won LLM lessons encoded here:** OpenAI structured outputs reject Pydantic length/range constraints and `List[dict]` fields, so schemas stay constraint-light; per-stage `max_tokens` budgets are explicit (triage 4k, news 8k, picker/writer 16k) because undersized caps throw `LengthFinishReasonError` mid-run.
 
 ---
 
@@ -151,7 +151,7 @@ A single service (`backend/main.py`) exposes ~45 endpoints in feature groups: au
 - `require_best_picks` — feature-flag gate for the composite screener.
 - Usage quotas — monthly buckets for deep analyses, daily buckets for pipeline/data runs, tracked in `usage_counters`; admins exempt.
 
-**The SSE pipeline.** `GET /pipeline/run?token=…&mode=full|data|analyze` is the one streaming endpoint: an async generator that yields a JSON event per step (fetch → news analysis → trading analysis → formatting → FB → WhatsApp) so the dashboard renders a live step tracker. `EventSource` can't send headers, so the JWT rides the query string and is verified inline. A single in-process lock rejects concurrent runs with 409 — a deliberate simplicity choice (see §9).
+**The SSE pipeline.** `GET /pipeline/run?token=…&mode=full|data|analyze` is the one streaming endpoint: an async generator that yields a JSON event per step (fetch → Tier-0 screen → news analyst → triage → deep-dive picker + content writer → FB → WhatsApp) so the dashboard renders a live step tracker. `EventSource` can't send headers, so the JWT rides the query string and is verified inline. A single in-process lock rejects concurrent runs with 409 — a deliberate simplicity choice (see §9).
 
 **Composite screener** (`backend/screener.py`). A no-LLM "Best Picks" ranking that blends four factors — technical score, sector momentum, insider/FIPI activity, and news sentiment from stored briefings — into Conventional + Shariah lists with per-factor score breakdowns and a sector-concentration warning. Instant, free to run, and a useful sanity-check baseline for the AI's picks.
 
@@ -237,7 +237,7 @@ Every persisted pick is graded after the next trading session against actual pri
 | 3-tier cost funnel | ~10× token-cost reduction vs. deep-analyzing everything | Tier-0 heuristics can screen out a sleeper pick |
 | Mandated tool calls for the picker | Grounds picks in real indicator/insider data | Slower runs, high `max_iter`, more failure surface |
 | Diversity-constrained screening (sector caps, Shariah reserve) | LLM chooses among genuine alternatives; both portfolios always fillable | Slightly lower average raw score in the pool |
-| Contract-identical legacy + CrewAI paths | Migrate architectures behind a stable schema | Two code paths to maintain temporarily |
+| Contract-identical migration (legacy → CrewAI) | New engine developed behind a stable schema, then swapped in and legacy deleted | Migration period carried two code paths |
 | Single instance + in-process lock | One pipeline/day doesn't justify distributed locking | Horizontal scaling needs a state refactor |
 | Manual wallet billing | Works today in a no-Stripe market; zero deps | Admin toil; no auto-renewal |
 | Structured outputs everywhere (Pydantic) | Malformed LLM output fails at parse time, not in prod UI | Schema design constrained by OpenAI strict-mode rules |
@@ -247,7 +247,6 @@ Every persisted pick is graded after the next trading session against actual pri
 ## 12. Known limitations & roadmap
 
 - **Alerts engine:** schema exists (`alerts`, `intraday_ticks`, `user_portfolios`); endpoints and evaluation loop not yet wired.
-- **CrewAI promotion:** the 3-tier crew should replace the legacy path inside the live SSE pipeline (outputs are already contract-identical).
 - **NCCPL FIPI feed** is Cloudflare-blocked upstream; currently degraded.
 - **Backtesting:** outcome grading is next-session only; multi-horizon (5/20-day) grading would make the track record stronger.
 - **Tests:** the project currently has no automated test suite — the highest-leverage contribution area.
@@ -255,4 +254,3 @@ Every persisted pick is graded after the next trading session against actual pri
 
 ---
 
-*This document describes the system as of July 2026. For setup and deployment, see the [README](../README.md).*

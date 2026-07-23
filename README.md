@@ -106,8 +106,8 @@ That's it — the Report, Newsroom, Insider Wire, and Live Desk pages light up a
 
 ```bash
 python run_analysis.py --dry-run          # fetch + analyze, print everything, send nothing
-python run_analysis.py --use-agents       # experimental: use the CrewAI 3-tier crew instead
 python run_analysis.py --no-fetch         # re-analyze existing data
+python run_analysis.py --no-fb            # skip the Facebook publish step
 ```
 
 ---
@@ -136,10 +136,9 @@ Only `DATABASE_URL` and `OPENAI_API_KEY` are required. The full annotated list l
 ├── backend/            FastAPI app — all endpoints, auth (JWT + tiers), LLM router,
 │                       yfinance+pandas-ta stock data, composite screener
 ├── frontend/           React 18 + Vite + Tailwind dashboard (12 pages, light fintech theme)
-├── agents/             CrewAI 3-tier analysis crew (config-driven agents, .md prompts,
-│                       Pydantic schemas, technical-screen + triage skills)
-├── legacy_agents/      Single-prompt GPT news/trading analysts + content formatters
-│                       (currently what the live /pipeline/run uses)
+├── agents/             CrewAI 3-tier analysis crew — the production engine for the web
+│                       pipeline, custom analysis, and CLI (config-driven agents,
+│                       .md prompts, Pydantic schemas, technical-screen + triage skills)
 ├── scrapers/           News RSS, PSX Data Portal, NCCPL insider/FIPI (Playwright + Vision OCR)
 ├── senders/            Facebook Graph API poster, WhatsApp (Twilio) sender
 ├── db/                 SQLAlchemy models, read layer (reads.py), write layer (repository.py)
@@ -176,7 +175,7 @@ Two supported paths (both use [Neon](https://neon.tech) for Postgres and Cloudfl
 
 ## 🤝 Contributing
 
-Issues and PRs are welcome. Good first areas: wiring the alerts engine (schema already exists), promoting the CrewAI crew into the live SSE pipeline, adding tests, and new data sources. Please open an issue to discuss bigger changes first.
+Issues and PRs are welcome. Good first areas: wiring the alerts engine (schema already exists), adding tests, multi-horizon pick grading, and new data sources. Please open an issue to discuss bigger changes first.
 
 ## 📄 License
 

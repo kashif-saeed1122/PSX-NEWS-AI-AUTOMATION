@@ -1,8 +1,12 @@
 """
-Pure-Python loaders for the JSON data files the crew consumes.
+Data loaders for the crew — DB-first, file fallback.
 
 These run BEFORE crew.kickoff() and their outputs are injected into task
 descriptions via the `inputs=` parameter — the LLM never calls them.
+
+Postgres is the system of record (see db/reads.py); the legacy
+backend/data/*.json files are only consulted when the DB has nothing
+(e.g. offline dev with WRITE_JSON_FILES=true).
 """
 
 from __future__ import annotations
@@ -22,7 +26,28 @@ DATA_DIR = os.path.join(_ROOT, "backend", "data")
 # ─── News ───────────────────────────────────────────────────────
 
 def load_news_articles(days_back: int = 1) -> list[dict]:
-    """Load articles from the three news JSON files, filtered to recent days."""
+    """Recent articles for the News Analyst — from Postgres, files as fallback."""
+    try:
+        from db.reads import recent_news_flat
+        rows = recent_news_flat(days=days_back)
+        if rows:
+            logger.info("Loaded %d news articles from DB (last %d day)", len(rows), days_back)
+            return [
+                {
+                    "source":  r.get("source", ""),
+                    "title":   r.get("title", ""),
+                    "summary": (r.get("summary") or "")[:500],
+                    "date":    r.get("date", ""),
+                }
+                for r in rows
+            ]
+    except Exception as e:
+        logger.warning("DB news read failed (%s); trying legacy JSON files", e)
+    return _load_news_articles_files(days_back)
+
+
+def _load_news_articles_files(days_back: int = 1) -> list[dict]:
+    """Legacy path: read the three news JSON files, filtered to recent days."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=days_back)
     sources = [
         ("01_google_news.json",     "articles"),
@@ -72,17 +97,29 @@ def load_news_articles(days_back: int = 1) -> list[dict]:
                     "date":   "",
                 })
 
-    logger.info("Loaded %d news articles (last %d day)", len(out), days_back)
+    logger.info("Loaded %d news articles from files (last %d day)", len(out), days_back)
     return out
 
 
 # ─── PSX universe ───────────────────────────────────────────────
 
 def load_psx_universe() -> dict:
-    """Return the parsed PSX Data Portal JSON, raising if missing."""
+    """Return the PSX portal payload — from Postgres, file as fallback."""
+    try:
+        from db.reads import psx_portal_dict
+        data = psx_portal_dict()
+        if data.get("all_stocks"):
+            logger.info("Loaded PSX universe from DB: %d stocks", len(data["all_stocks"]))
+            return data
+    except Exception as e:
+        logger.warning("DB PSX read failed (%s); trying legacy JSON file", e)
+
     path = os.path.join(DATA_DIR, "04_psx_data_portal.json")
     if not os.path.exists(path):
-        raise FileNotFoundError(f"{path} not found — run fetch_and_save.py first")
+        raise FileNotFoundError(
+            "No PSX universe available: stocks table is empty and "
+            f"{path} not found — run a data fetch first"
+        )
     with open(path, encoding="utf-8") as f:
         return json.load(f)
 
@@ -90,7 +127,16 @@ def load_psx_universe() -> dict:
 # ─── NCCPL (insider + foreign flows) ───────────────────────────
 
 def load_nccpl() -> dict:
-    """Return both insider and FIPI signal sets in one dict."""
+    """Return both insider and FIPI signal sets — from Postgres, files as fallback."""
+    try:
+        from db.reads import nccpl_insider_dict, nccpl_fipi_dict
+        insider = nccpl_insider_dict()
+        fipi    = nccpl_fipi_dict()
+        if not insider.get("error") or not fipi.get("error"):
+            return {"insider": insider, "fipi": fipi}
+    except Exception as e:
+        logger.warning("DB NCCPL read failed (%s); trying legacy JSON files", e)
+
     def _read(filename: str, default_keys: tuple[str, ...]) -> dict:
         path = os.path.join(DATA_DIR, filename)
         if not os.path.exists(path):

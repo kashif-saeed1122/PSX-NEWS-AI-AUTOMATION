@@ -56,6 +56,7 @@ try:
         save_pipeline_run,
         save_news_briefing,
         save_trading_report_with_picks,
+        save_posts,
         update_pick_outcomes,
         safe,
     )
@@ -230,13 +231,20 @@ def _format_macro(briefing: NewsBriefing | None) -> str:
 
 def _format_indices(psx_data: dict) -> str:
     indices = psx_data.get("indices", []) or []
-    if not indices:
-        return "(no index data)"
-    lines: list[str] = []
-    for rec in indices:
-        if isinstance(rec, dict):
-            lines.append(" | ".join(f"{k}:{v}" for k, v in rec.items()))
-    return "\n".join(lines)
+    if indices:
+        lines: list[str] = []
+        for rec in indices:
+            if isinstance(rec, dict):
+                lines.append(" | ".join(f"{k}:{v}" for k, v in rec.items()))
+        return "\n".join(lines)
+    # DB-first payloads carry breadth per index in indices_computed instead.
+    computed = psx_data.get("indices_computed", {}) or {}
+    if computed:
+        return "\n".join(
+            " | ".join(f"{k}:{v}" for k, v in rec.items())
+            for rec in computed.values() if isinstance(rec, dict)
+        )
+    return "(no index data)"
 
 
 # ─── Agent + token helpers ───────────────────────────────────────
@@ -290,10 +298,15 @@ class PsxCrew:
     tasks_config  = "config/tasks.yaml"
 
     def __init__(self, *, free_wa_link: str = "", paid_channel_link: str = "",
-                 days_back: int = 1) -> None:
+                 days_back: int = 1, articles_override: list[dict] | None = None,
+                 news_note: str = "", picker_focus_note: str = "") -> None:
         self.free_wa_link = free_wa_link
         self.paid_channel_link = paid_channel_link
         self.days_back = days_back
+        # Custom-analysis hooks: hand-picked articles + steering notes.
+        self.articles_override = articles_override
+        self.news_note = news_note
+        self.picker_focus_note = picker_focus_note
         # Filled by prepare():
         self._psx_data: dict = {}
         self._nccpl: dict = {}
@@ -322,6 +335,8 @@ class PsxCrew:
 
         psx, articles_raw, nccpl = asyncio.run(_load_all())
         self._psx_data, self._nccpl = psx, nccpl
+        if self.articles_override is not None:
+            articles_raw = self.articles_override
 
         # Mark prior sessions' outcomes — WRITES a file, must be sequential.
         learning.update_outcomes(psx)
@@ -410,11 +425,14 @@ class PsxCrew:
 
     # ── Prompt-body renderers (fully rendered, injected via {…_body}) ─
     def news_body(self) -> str:
+        articles_block = _format_articles(self._articles)
+        if self.news_note:
+            articles_block = f"NOTE: {self.news_note}\n\n{articles_block}"
         return _render(
             "news_analyst.md",
             today=self._today, yesterday=self._yesterday,
             article_count=len(self._articles),
-            articles_block=_format_articles(self._articles),
+            articles_block=articles_block,
         )
 
     def _news_context_block(self, nb: NewsBriefing) -> str:
@@ -434,10 +452,13 @@ class PsxCrew:
         )
 
     def picker_body(self, nb: NewsBriefing, survivors: dict) -> str:
+        learning_ctx = self._learning_ctx
+        if self.picker_focus_note:
+            learning_ctx = f"{learning_ctx}\n{self.picker_focus_note}"
         return _render(
             "stock_picker.md",
             today=self._today,
-            learning_context=self._learning_ctx,
+            learning_context=learning_ctx,
             news_sentiment=nb.overall_sentiment,
             news_sentiment_reasoning=nb.sentiment_reasoning,
             news_stories_block=_format_news_stories_block(nb),
@@ -524,66 +545,90 @@ class PsxCrew:
         return {"bullish": survivors_bull, "bearish": survivors_bear}
 
 
-# ─── Main entry ──────────────────────────────────────────────────
+# ─── Staged runner + main entry ──────────────────────────────────
 
-def run_psx_pipeline(
-    *,
-    free_wa_link: str = "",
-    paid_channel_link: str = "",
-    days_back: int = 1,
-    save_history: bool = True,
-) -> dict:
-    """Run the 3-tier CrewAI pipeline and return the legacy report shape.
+class PsxPipelineSession:
+    """Staged wrapper around PsxCrew so callers (the SSE pipeline) can emit
+    progress between tiers. Call the stages in order:
 
-    Returns:
-        {
-          "news_briefing": NewsBriefing dict,
-          "trading_report": TradingReport dict (with tokens_used merged in),
-          "content_bundle": ContentBundle dict,
-          "tokens_used": int,
-        }
+        stage_prepare() -> stage_news() -> stage_triage() -> stage_report()
+
+    stage_report() returns the full pipeline output dict (same contract as
+    run_psx_pipeline). Always call close() when done (clears the shared
+    signals cache); run_psx_pipeline() composes all stages for one-shot use.
     """
-    psx = PsxCrew(free_wa_link=free_wa_link, paid_channel_link=paid_channel_link,
-                  days_back=days_back)
-    try:
-        # 1. Deterministic prep + Tier 0
-        psx.prepare()
 
-        # 2. News (Tier-0 context for triage + picker)
-        intel = psx.intel_crew()
-        intel_out = intel.kickoff(inputs={"news_body": psx.news_body()})
-        news_briefing: NewsBriefing = psx.news_analysis().output.pydantic
+    def __init__(self, *, free_wa_link: str = "", paid_channel_link: str = "",
+                 days_back: int = 1, save_history: bool = True,
+                 articles_override: list[dict] | None = None,
+                 news_note: str = "", picker_focus_note: str = "") -> None:
+        self.save_history = save_history
+        self.crew = PsxCrew(
+            free_wa_link=free_wa_link, paid_channel_link=paid_channel_link,
+            days_back=days_back, articles_override=articles_override,
+            news_note=news_note, picker_focus_note=picker_focus_note,
+        )
+        self.news_briefing: NewsBriefing | None = None
+        self.survivors: dict | None = None
+        self._intel_tokens = 0
 
-        # 3. Tier 1 — concurrent triage -> survivors
-        survivors = psx.run_triage(news_briefing)
+    # ── Tier 0: deterministic prep + screen ──────────────────────
+    def stage_prepare(self) -> dict:
+        self.crew.prepare()
+        return {
+            "articles": len(self.crew._articles),
+            "scored":   len(self.crew._scored.get("all_scored", [])),
+            "bullish":  len(self.crew._bullish),
+            "bearish":  len(self.crew._bearish),
+        }
 
-        # 4. Tier 2 — deep-dive picker + content writer
-        report = psx.report_crew()
-        report_out = report.kickoff(inputs={
-            "picker_body": psx.picker_body(news_briefing, survivors),
-            "writer_body": psx.writer_body(news_briefing),
+    # ── News Analyst ─────────────────────────────────────────────
+    def stage_news(self) -> dict:
+        intel_out = self.crew.intel_crew().kickoff(
+            inputs={"news_body": self.crew.news_body()}
+        )
+        self._intel_tokens = _tokens_of(intel_out)
+        self.news_briefing = self.crew.news_analysis().output.pydantic
+        nb = self.news_briefing
+        return {
+            "sentiment": nb.overall_sentiment,
+            "stories":   len(nb.top_stories),
+            "tokens":    self._intel_tokens,
+        }
+
+    # ── Tier 1: concurrent triage ────────────────────────────────
+    def stage_triage(self) -> dict:
+        self.survivors = self.crew.run_triage(self.news_briefing)
+        return {
+            "bullish": len(self.survivors["bullish"]),
+            "bearish": len(self.survivors["bearish"]),
+            "tokens":  self.crew._triage_tokens,
+        }
+
+    # ── Tier 2: deep-dive picker + writer, assemble, persist ─────
+    def stage_report(self) -> dict:
+        psx = self.crew
+        report_out = psx.report_crew().kickoff(inputs={
+            "picker_body": psx.picker_body(self.news_briefing, self.survivors),
+            "writer_body": psx.writer_body(self.news_briefing),
         })
         trading_report: TradingReport = psx.stock_picking().output.pydantic
         content_bundle: ContentBundle = psx.content_writing().output.pydantic
 
-        # 5. Assemble legacy shape
-        total_tokens = (_tokens_of(intel_out) + psx._triage_tokens + _tokens_of(report_out))
+        total_tokens = self._intel_tokens + psx._triage_tokens + _tokens_of(report_out)
 
-        today = psx._today
-        news_dict   = news_briefing.model_dump()
+        news_dict   = self.news_briefing.model_dump()
         report_dict = trading_report.model_dump()
-        report_dict["report_date"]    = today
+        report_dict["report_date"]    = psx._today
         report_dict["generated_at"]   = datetime.now().isoformat()
         report_dict["tokens_used"]    = total_tokens
         report_dict["agent_pipeline"] = "crewai"
+        bundle_dict = content_bundle.model_dump()
 
-        if save_history:
-            try:
-                learning.save_to_history(report_dict)
-            except Exception as e:
-                logger.warning("Failed to save trading history: %s", e)
+        if self.save_history:
+            learning.save_to_history(report_dict)  # best-effort file mirror
 
-        # Postgres dual-write
+        # Postgres dual-write: run -> briefing -> report+picks -> posts.
         db_meta = {}
         if _DB_ENABLED:
             safe(update_pick_outcomes, psx._psx_data)
@@ -591,6 +636,7 @@ def run_psx_pipeline(
             if run_id is not None:
                 briefing_id = safe(save_news_briefing, run_id, news_dict)
                 report_id   = safe(save_trading_report_with_picks, run_id, report_dict)
+                safe(save_posts, bundle_dict, report_id)
                 db_meta = {
                     "pipeline_run_id":   str(run_id),
                     "news_briefing_id":  str(briefing_id) if briefing_id else None,
@@ -602,17 +648,56 @@ def run_psx_pipeline(
         return {
             "news_briefing":  news_dict,
             "trading_report": report_dict,
-            "content_bundle": content_bundle.model_dump(),
+            "content_bundle": bundle_dict,
             "tokens_used":    total_tokens,
             "_triage_summary": {
-                "bullish_n": len(survivors["bullish"]),
-                "bearish_n": len(survivors["bearish"]),
+                "bullish_n": len(self.survivors["bullish"]),
+                "bearish_n": len(self.survivors["bearish"]),
                 "top_sectors": [r["sector"] for r in psx._sector_rank[:5]],
             },
             "_db":            db_meta,
         }
-    finally:
+
+    def close(self) -> None:
         clear_signals_cache()
+
+
+def run_psx_pipeline(
+    *,
+    free_wa_link: str = "",
+    paid_channel_link: str = "",
+    days_back: int = 1,
+    save_history: bool = True,
+    articles_override: list[dict] | None = None,
+    news_note: str = "",
+    picker_focus_note: str = "",
+) -> dict:
+    """Run the 3-tier CrewAI pipeline and return the legacy report shape.
+
+    articles_override / news_note / picker_focus_note support the custom-
+    analysis endpoint (hand-picked articles + symbol focus).
+
+    Returns:
+        {
+          "news_briefing": NewsBriefing dict,
+          "trading_report": TradingReport dict (with tokens_used merged in),
+          "content_bundle": ContentBundle dict,
+          "tokens_used": int,
+        }
+    """
+    sess = PsxPipelineSession(
+        free_wa_link=free_wa_link, paid_channel_link=paid_channel_link,
+        days_back=days_back, save_history=save_history,
+        articles_override=articles_override, news_note=news_note,
+        picker_focus_note=picker_focus_note,
+    )
+    try:
+        sess.stage_prepare()
+        sess.stage_news()
+        sess.stage_triage()
+        return sess.stage_report()
+    finally:
+        sess.close()
 
 
 # ─── CLI ─────────────────────────────────────────────────────────

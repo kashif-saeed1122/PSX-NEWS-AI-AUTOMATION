@@ -9,9 +9,9 @@ import { useFavorites } from '../favorites'
 import PaywallStub, { tierAtLeast } from '../components/PaywallStub'
 
 const STEP_LABELS = {
-  full:    ['Fetch Data', 'News Agent', 'Trading Agent', 'Format Posts', 'Facebook', 'WhatsApp'],
+  full:    ['Fetch Data', 'Tier 0 Screen', 'News Analyst', 'Triage Scout', 'Picker + Writer', 'Facebook', 'WhatsApp'],
   data:    ['Fetch All Data'],
-  analyze: ['News Agent', 'Trading Agent', 'Format Posts'],
+  analyze: ['Tier 0 Screen', 'News Analyst', 'Triage Scout', 'Picker + Writer'],
 }
 
 const STATUS_STYLE = {

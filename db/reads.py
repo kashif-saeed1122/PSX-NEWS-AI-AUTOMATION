@@ -778,3 +778,43 @@ def data_status() -> dict:
         "latest_report":   last_report.isoformat() if last_report else None,
         "counts":          {"stocks": n_stocks, "news": n_news, "nccpl": n_nccpl},
     }
+
+
+# ─── learning context (graded picks for the crew's self-calibration) ─
+
+def picks_with_outcomes(days: int = 30) -> list[dict]:
+    """Graded picks joined with their next-session outcomes, oldest first.
+
+    Feeds agents.skills.learning.build_learning_context — the DB replacement
+    for the old trading_history.json accuracy record.
+    """
+    cutoff = _date.today() - timedelta(days=days)
+    with SessionLocal() as session:
+        rows = (
+            session.query(
+                TradingReport.report_date,
+                Pick.portfolio,
+                Pick.call_type,
+                Pick.symbol,
+                Pick.sector,
+                Pick.confidence,
+                PickOutcome.result,
+            )
+            .join(Pick, Pick.report_id == TradingReport.id)
+            .join(PickOutcome, PickOutcome.pick_id == Pick.id)
+            .filter(TradingReport.report_date >= cutoff)
+            .order_by(TradingReport.report_date.asc())
+            .all()
+        )
+    return [
+        {
+            "report_date": r[0].isoformat() if r[0] else "",
+            "portfolio":   r[1],
+            "call":        r[2],
+            "symbol":      r[3],
+            "sector":      r[4] or "Unknown",
+            "confidence":  r[5] or "MEDIUM",
+            "result":      r[6],
+        }
+        for r in rows
+    ]

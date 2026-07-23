@@ -83,50 +83,6 @@ class NewsBriefing(BaseModel):
     key_opportunities: List[str] = Field(default_factory=list)
 
 
-# ─── Scout output (sector + technical pre-filter) ───
-
-class SectorRank(BaseModel):
-    sector: str
-    avg_change_pct: float
-    advancing: int
-    declining: int
-    total_volume: int
-    rank_reason: str = Field(description="One sentence: why this sector is hot/cold today")
-
-
-class StockSignal(BaseModel):
-    symbol: str
-    company: str = ""
-    sector: str = ""
-    shariah_compliant: bool
-    kmi_index: str = Field(default="", description="KMI30 | KMIALLSHR | '' if non-Shariah")
-    current_price: str
-    change_pct: str
-    volume: str
-    rsi_label: str = ""
-    sma_signal: str = ""
-    trend: str = ""
-    vol_label: str = ""
-    rsi14: Optional[float] = None
-    vol_ratio: Optional[float] = None
-    w52_high_pct: Optional[float] = None
-    change_pct_num: Optional[float] = None
-    insider_signal: str = Field(default="", description="BUY_VERY_HIGH | BUY_HIGH | SELL_VERY_HIGH | ...")
-    fipi_signal: str = Field(default="", description="FOREIGN_BUY_HIGH | FOREIGN_SELL_HIGH | ...")
-    setup_note: str = Field(description="One-sentence rationale for shortlisting")
-
-
-class ScoutShortlist(BaseModel):
-    sector_ranking: List[SectorRank] = Field(default_factory=list)
-    bullish_shortlist: List[StockSignal] = Field(
-        description="~20 candidate longs across all eligible sectors, sorted by conviction"
-    )
-    bearish_shortlist: List[StockSignal] = Field(
-        description="~10 candidate avoids: weak technicals, insider selling, or foreign exits"
-    )
-    scout_note: str = Field(description="2-3 sentence summary of the day's tradeable setups")
-
-
 # ─── Stock Picker output (final trading report) ───
 
 class MarketOverview(BaseModel):

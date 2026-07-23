@@ -1116,103 +1116,59 @@ async def custom_analysis(req: CustomAnalysisRequest, user: User = Depends(requi
     if not articles:
         raise HTTPException(400, "No articles passed the date filter. Try relaxing the date range.")
 
-    # ── Run News Agent on custom articles ─────────────────────────
-    from legacy_agents.news_agent import SYSTEM_PROMPT as NEWS_SYS_PROMPT
-
+    # ── Run the CrewAI funnel on the hand-picked articles ─────────
     today_str = req.analysis_date
 
-    news_prompt_lines = [
-        f"Analysis date: {today_str}",
-        f"Total selected articles: {len(articles)}",
-        f"NOTE: Articles marked [PRIMARY] are from the last 2 days — weight these HEAVILY.",
-        f"Articles marked [SECONDARY] are older — use only as background context.",
-        "=" * 60,
-    ]
-    for i, a in enumerate(articles, 1):
-        news_prompt_lines.append(f"\n--- Article {i} ---")
-        news_prompt_lines.append(f"Source : {a['source']}")
-        if a["date"]: news_prompt_lines.append(f"Date   : {a['date']}")
-        news_prompt_lines.append(f"Title  : {a['title']}")
-        if a["summary"]: news_prompt_lines.append(f"Detail : {a['summary']}")
-    news_prompt_lines.append("\n" + "=" * 60)
-    news_prompt_lines.append("Now produce the full structured JSON briefing.")
-
-    news_prompt = "\n".join(news_prompt_lines)
-
-    def _call_news_agent():
-        briefing, tokens = llm.complete_json(
-            provider, model, NEWS_SYS_PROMPT, news_prompt,
-            temperature=0.2, max_tokens=3500,
-        )
-        briefing["_meta"] = {
-            "articles_analyzed": len(articles),
-            "tokens_used":       tokens,
-            "generated_at":      datetime.now().isoformat(),
-            "analysis_date":     today_str,
-            "custom":            True,
-        }
-        return briefing
-
-    news_briefing = await loop.run_in_executor(None, _call_news_agent)
-
-    # ── Run Trading Agent with optional symbol focus ───────────────
-    from legacy_agents.trading_agent import run_trading_analysis, SYSTEM_PROMPT as TRADE_SYS_PROMPT
-
+    news_note = (
+        f"Analysis date: {today_str}. {len(articles)} hand-picked articles. "
+        "Articles marked [PRIMARY] are from the last 2 days — weight these HEAVILY. "
+        "Articles marked [SECONDARY] are older — use only as background context."
+    )
     focus_note = ""
     if req.selected_symbols:
         syms = ", ".join(req.selected_symbols)
         focus_note = (
-            f"\n\nUSER FOCUS: The user specifically wants analysis on these symbols: {syms}. "
+            f"\nUSER FOCUS: The user specifically wants analysis on these symbols: {syms}. "
             f"Prioritize these in your picks where fundamentals support it. "
             f"If a symbol doesn't have sufficient data or news support, say so honestly."
         )
 
-    def _call_trading_agent():
-        return run_trading_analysis(
-            news_briefing,
+    from agents.crew import run_psx_pipeline
+
+    def _run_crew():
+        return run_psx_pipeline(
             save_history=False,
-            extra_system_note=focus_note,
+            articles_override=articles,
+            news_note=news_note,
+            picker_focus_note=focus_note,
+            free_wa_link=os.getenv("FREE_WA_GROUP_LINK", ""),
+            paid_channel_link=os.getenv("PAID_CHANNEL_LINK", ""),
         )
 
-    try:
-        report = await loop.run_in_executor(None, _call_trading_agent)
-    except TypeError:
-        report = await loop.run_in_executor(None, lambda: run_trading_analysis(news_briefing, save_history=False))
+    out = await loop.run_in_executor(None, _run_crew)
 
-    # The report itself is already persisted to Postgres by run_trading_analysis.
+    news_briefing = out["news_briefing"]
+    news_briefing["_meta"] = {
+        "articles_analyzed": len(articles),
+        "tokens_used":       out.get("tokens_used"),
+        "generated_at":      datetime.now().isoformat(),
+        "analysis_date":     today_str,
+        "custom":            True,
+    }
+    report = out["trading_report"]
+    bundle = out.get("content_bundle") or {}
+
+    # Briefing, report+picks, and all 4 posts are persisted to Postgres
+    # inside the crew's finalize step.
     ts = datetime.now().strftime("%Y%m%d_%H%M")
-    report_id = None
-    try:
-        rid = (report.get("_db_meta") or {}).get("trading_report_id")
-        report_id = __import__("uuid").UUID(rid) if rid else None
-    except Exception:
-        report_id = None
-
-    # ── Format all 4 tiers, persist to the posts table ────────────
-    from legacy_agents.content_formatter import (
-        format_facebook_post, format_free_whatsapp_post,
-        format_paid_whatsapp_post, format_comprehensive_report,
-    )
-    fb_post   = format_facebook_post(report, news_briefing, os.getenv("FREE_WA_GROUP_LINK", ""))
-    fw_post   = format_free_whatsapp_post(report, news_briefing, os.getenv("PAID_CHANNEL_LINK", ""))
-    pw_post   = format_paid_whatsapp_post(report, news_briefing)
-    comp_post = format_comprehensive_report(report, news_briefing)
-
-    safe(save_posts, {
-        "facebook":      fb_post,
-        "free_whatsapp": fw_post,
-        "paid_whatsapp": pw_post,
-        "comprehensive": comp_post,
-    }, report_id)
-
     return {
         "news_briefing":  news_briefing,
         "trading_report": report,
         "posts": {
-            "facebook":      {"filename": f"{ts}_facebook",      "content": fb_post},
-            "free_whatsapp": {"filename": f"{ts}_free_wa",       "content": fw_post},
-            "paid_whatsapp": {"filename": f"{ts}_paid_wa",       "content": pw_post},
-            "comprehensive": {"filename": f"{ts}_comprehensive", "content": comp_post},
+            "facebook":      {"filename": f"{ts}_facebook",      "content": bundle.get("facebook", "")},
+            "free_whatsapp": {"filename": f"{ts}_free_wa",       "content": bundle.get("free_whatsapp", "")},
+            "paid_whatsapp": {"filename": f"{ts}_paid_wa",       "content": bundle.get("paid_whatsapp", "")},
+            "comprehensive": {"filename": f"{ts}_comprehensive", "content": bundle.get("comprehensive", "")},
         },
         "report_file": "saved to database",
         "articles_used": len(articles),
@@ -1225,30 +1181,6 @@ async def custom_analysis(req: CustomAnalysisRequest, user: User = Depends(requi
 def _evt(data: dict) -> str:
     return f"data: {json.dumps(data)}\n\n"
 
-def _save_posts(report, news_briefing, ts):
-    from legacy_agents.content_formatter import (
-        format_facebook_post, format_free_whatsapp_post,
-        format_paid_whatsapp_post, format_comprehensive_report,
-    )
-    fb_post   = format_facebook_post(report, news_briefing, os.getenv("FREE_WA_GROUP_LINK", ""))
-    fw_post   = format_free_whatsapp_post(report, news_briefing, os.getenv("PAID_CHANNEL_LINK", ""))
-    pw_post   = format_paid_whatsapp_post(report, news_briefing)
-    comp_post = format_comprehensive_report(report, news_briefing)
-    # Persist to the posts table (no local files).
-    report_id = None
-    try:
-        rid = (report.get("_db_meta") or {}).get("trading_report_id")
-        report_id = __import__("uuid").UUID(rid) if rid else None
-    except Exception:
-        report_id = None
-    safe(save_posts, {
-        "facebook":      fb_post,
-        "free_whatsapp": fw_post,
-        "paid_whatsapp": pw_post,
-        "comprehensive": comp_post,
-    }, report_id)
-    return fb_post, fw_post, pw_post, comp_post
-
 
 async def _pipeline_stream(mode: str = "full"):
     global _pipeline_lock
@@ -1260,7 +1192,7 @@ async def _pipeline_stream(mode: str = "full"):
     run_fetch   = mode in ("full", "data")
     run_analyze = mode in ("full", "analyze")
 
-    total = 6 if mode == "full" else (1 if mode == "data" else 5)
+    total = 7 if mode == "full" else (1 if mode == "data" else 4)
     step  = 0
 
     def next_step(label):
@@ -1303,44 +1235,68 @@ async def _pipeline_stream(mode: str = "full"):
             yield _evt({"type": "done", "message": "Data refresh complete — re-open PSX Table and News to see updated data."})
             return
 
-        # ── STEP: News Agent ──────────────────────────────────────
-        s = next_step("news")
-        yield _evt({"type": "step_start", "step": s, "total": total,
-                    "label": "News Analyst Agent — deep story-by-story reasoning"})
-        from legacy_agents.news_agent import run_news_analysis
-        news_briefing = await loop.run_in_executor(None, lambda: run_news_analysis(days_back=2))
-        yield _evt({"type": "step_done", "step": s, "label": "News briefing ready", "extra": {
-            "sentiment": news_briefing.get("overall_sentiment"),
-            "stories":   len(news_briefing.get("top_stories", [])),
-            "tokens":    news_briefing.get("_meta", {}).get("tokens_used"),
-        }})
-
-        await asyncio.sleep(0.05)
-
-        # ── STEP: Trading Agent ───────────────────────────────────
-        s = next_step("trade")
-        yield _evt({"type": "step_start", "step": s, "total": total,
-                    "label": "Trading Analyst — 10 BUY + 10 AVOID (Conventional & Shariah)"})
-        from legacy_agents.trading_agent import run_trading_analysis
-        report = await loop.run_in_executor(
-            None, lambda: run_trading_analysis(news_briefing, save_history=True)
+        # ── CrewAI 3-tier funnel ──────────────────────────────────
+        from agents.crew import PsxPipelineSession
+        sess = PsxPipelineSession(
+            free_wa_link=os.getenv("FREE_WA_GROUP_LINK", ""),
+            paid_channel_link=os.getenv("PAID_CHANNEL_LINK", ""),
+            days_back=2,
         )
-        # report is persisted to Postgres inside run_trading_analysis (no file).
-        ov = report.get("market_overview", {})
-        yield _evt({"type": "step_done", "step": s, "label": "Report saved to database", "extra": {
-            "bias":   ov.get("session_bias"),
-            "kse100": ov.get("kse100_level"),
-            "kmi30":  ov.get("kmi30_level"),
-        }})
+        try:
+            # ── STEP: Tier 0 — deterministic screen ───────────────
+            s = next_step("screen")
+            yield _evt({"type": "step_start", "step": s, "total": total,
+                        "label": "Tier 0 — deterministic technical screen of the full PSX universe"})
+            prep = await loop.run_in_executor(None, sess.stage_prepare)
+            yield _evt({"type": "step_done", "step": s,
+                        "label": (f"Screened {prep['scored']} stocks → pool of "
+                                  f"{prep['bullish']} bullish + {prep['bearish']} bearish "
+                                  f"({prep['articles']} articles)"),
+                        "extra": prep})
 
-        await asyncio.sleep(0.05)
+            await asyncio.sleep(0.05)
 
-        # ── STEP: Format posts ────────────────────────────────────
-        s = next_step("format")
-        yield _evt({"type": "step_start", "step": s, "total": total,
-                    "label": "Formatting 4 content tiers (Facebook, Free WA, Paid WA, Comprehensive)"})
-        _save_posts(report, news_briefing, ts)
-        yield _evt({"type": "step_done", "step": s, "label": "All 4 posts saved to database"})
+            # ── STEP: News Analyst ────────────────────────────────
+            s = next_step("news")
+            yield _evt({"type": "step_start", "step": s, "total": total,
+                        "label": "News Analyst — deep story-by-story reasoning"})
+            news_info = await loop.run_in_executor(None, sess.stage_news)
+            yield _evt({"type": "step_done", "step": s, "label": "News briefing ready", "extra": {
+                "sentiment": news_info.get("sentiment"),
+                "stories":   news_info.get("stories"),
+                "tokens":    news_info.get("tokens"),
+            }})
+
+            await asyncio.sleep(0.05)
+
+            # ── STEP: Tier 1 — concurrent triage ──────────────────
+            s = next_step("triage")
+            yield _evt({"type": "step_start", "step": s, "total": total,
+                        "label": "Tier 1 — Triage Scout scoring candidates in concurrent batches"})
+            tri = await loop.run_in_executor(None, sess.stage_triage)
+            yield _evt({"type": "step_done", "step": s,
+                        "label": f"Survivors: {tri['bullish']} bullish + {tri['bearish']} bearish",
+                        "extra": tri})
+
+            await asyncio.sleep(0.05)
+
+            # ── STEP: Tier 2 — deep dive + content ────────────────
+            s = next_step("report")
+            yield _evt({"type": "step_start", "step": s, "total": total,
+                        "label": "Tier 2 — Deep-Dive Picker (tool calls per BUY) + Content Writer"})
+            out = await loop.run_in_executor(None, sess.stage_report)
+            report = out["trading_report"]
+            bundle = out.get("content_bundle") or {}
+            ov = report.get("market_overview", {})
+            yield _evt({"type": "step_done", "step": s,
+                        "label": "Report + 4 posts saved to database", "extra": {
+                "bias":   ov.get("session_bias"),
+                "kse100": ov.get("kse100_level"),
+                "kmi30":  ov.get("kmi30_level"),
+                "tokens": out.get("tokens_used"),
+            }})
+        finally:
+            sess.close()
 
         await asyncio.sleep(0.05)
 
@@ -1351,11 +1307,12 @@ async def _pipeline_stream(mode: str = "full"):
         # ── STEP: Facebook ────────────────────────────────────────
         s = next_step("fb")
         yield _evt({"type": "step_start", "step": s, "total": total, "label": "Publishing to Facebook Page"})
+        fb_post = bundle.get("facebook", "")
         if os.getenv("AUTO_POST", "false").lower() != "true":
             yield _evt({"type": "step_skip", "step": s, "label": "Skipped — set AUTO_POST=true in .env to enable"})
+        elif not fb_post:
+            yield _evt({"type": "step_warn", "step": s, "label": "No Facebook post in content bundle"})
         else:
-            from legacy_agents.content_formatter import format_facebook_post
-            fb_post = format_facebook_post(report, news_briefing, os.getenv("FREE_WA_GROUP_LINK", ""))
             from senders.fb_poster import post_to_facebook
             res = await loop.run_in_executor(None, lambda: post_to_facebook(fb_post))
             if res["success"]:
@@ -1370,12 +1327,13 @@ async def _pipeline_stream(mode: str = "full"):
         yield _evt({"type": "step_start", "step": s, "total": total, "label": "Sending WhatsApp messages"})
         twilio_sid = os.getenv("TWILIO_ACCOUNT_SID", "")
         free_to    = os.getenv("FREE_WHATSAPP_TO", "")
+        fw_post = bundle.get("free_whatsapp", "")
         if not twilio_sid or not free_to:
             yield _evt({"type": "step_skip", "step": s, "label": "Skipped — configure TWILIO_ vars in .env to enable"})
+        elif not fw_post:
+            yield _evt({"type": "step_warn", "step": s, "label": "No WhatsApp post in content bundle"})
         else:
             try:
-                from legacy_agents.content_formatter import format_free_whatsapp_post
-                fw_post = format_free_whatsapp_post(report, news_briefing, os.getenv("PAID_CHANNEL_LINK", ""))
                 from senders.whatsapp_sender import send_analysis_to_whatsapp
                 ok = await loop.run_in_executor(None, lambda: send_analysis_to_whatsapp(fw_post, to=free_to))
                 if ok:
