@@ -123,3 +123,8 @@ node_modules/
 
 # Unrelated embedded repo — must not be tracked (breaks Cloudflare submodule fetch)
 ai-fe-skills/
+
+# Local tooling / scaffolding
+.claude/
+_bmad/
+_bmad-output/
