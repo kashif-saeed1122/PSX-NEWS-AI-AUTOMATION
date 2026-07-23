@@ -25,6 +25,22 @@ Every day it scrapes news, prices, and insider filings for ~480 listed companies
 
 ---
 
+## 🧠 How the AI engine works
+
+The analysis engine is a **multi-agent CrewAI crew** (agents and tasks defined in YAML, prompt bodies in versioned markdown) shaped as a cost funnel — expensive model tokens are spent only on stocks that survive cheap screens:
+
+```mermaid
+flowchart TD
+    A["~480 listed stocks"] -->|"Tier 0 — deterministic, $0<br/>pandas-ta scoring + sector caps + Shariah reserve"| B["~80 candidates"]
+    B -->|"Tier 1 — GPT-4.1-mini triage<br/>concurrent batches, keep/drop + conviction"| C["~30 survivors"]
+    C -->|"Tier 2 — GPT-4o deep dive<br/>mandatory tool calls per BUY"| D["Trading report<br/>10 BUY + 10 AVOID × 2 portfolios"]
+    D -->|"Content Writer — GPT-4.1-mini"| E["4-channel content bundle"]
+```
+
+The same crew powers all three entry points — the dashboard's SSE pipeline (each tier streams its progress live to the step tracker), the custom-analysis endpoint (hand-picked articles + symbol focus), and the CLI. All agent inputs load from Postgres, every LLM boundary is Pydantic-validated, and every pick is graded against the next session so the crew reads its own accuracy record before making new calls. Full detail in the [System Design doc](docs/SYSTEM_DESIGN.md).
+
+---
+
 ## 🚀 Quick start (local)
 
 ### Prerequisites

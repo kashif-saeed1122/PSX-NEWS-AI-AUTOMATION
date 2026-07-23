@@ -221,7 +221,7 @@ flowchart LR
 
 ## 10. The learning loop
 
-Every persisted pick is graded after the next trading session against actual price movement (`pick_outcomes`: CORRECT / WRONG / NEUTRAL). Aggregated accuracy — overall, per-sector win rates, confidence calibration — is compiled into a text digest and injected into the next day's analyst prompt ("you have been 68% accurate on Cement BUYs; you overweight Tech on momentum days"). The system's history is simultaneously:
+Every persisted pick is graded after the next trading session against actual price movement (`repository.update_pick_outcomes` → `pick_outcomes`: CORRECT / WRONG / NEUTRAL). At the start of each run, `db.reads.picks_with_outcomes` pulls the last 30 days of graded picks and compiles them into a text digest — overall accuracy, per-sector win rates, confidence calibration — that is injected into the picker's prompt ("you have been 68% accurate on Cement BUYs; you overweight Tech on momentum days"). The system's history is simultaneously:
 
 1. **prompt context** (self-correction),
 2. **a product surface** (the dashboard shows the track record — the trust feature human tipsters can't offer), and
