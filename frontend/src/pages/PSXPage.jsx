@@ -29,11 +29,11 @@ const COLS = [
 ]
 
 const SIGNAL_META = {
-  STRONG_BUY:  { color: 'text-emerald-400', bar: 'bg-emerald-500', icon: '🚀' },
-  BUY:         { color: 'text-emerald-300', bar: 'bg-emerald-400', icon: '📈' },
-  HOLD:        { color: 'text-amber-300',   bar: 'bg-amber-500',   icon: '⏸️' },
-  SELL:        { color: 'text-red-300',     bar: 'bg-red-400',     icon: '📉' },
-  STRONG_SELL: { color: 'text-red-400',     bar: 'bg-red-500',     icon: '🔻' },
+  STRONG_BUY:  { color: 'text-up',        bar: 'bg-up',    icon: '🚀' },
+  BUY:         { color: 'text-up',        bar: 'bg-up',    icon: '📈' },
+  HOLD:        { color: 'text-warn',      bar: 'bg-warn',  icon: '⏸️' },
+  SELL:        { color: 'text-down',      bar: 'bg-down',  icon: '📉' },
+  STRONG_SELL: { color: 'text-down',      bar: 'bg-down',  icon: '🔻' },
 }
 
 function BatchResultsPanel({ result, onClose }) {
@@ -41,25 +41,25 @@ function BatchResultsPanel({ result, onClose }) {
   const { results = [], errors = [], analyzed_at } = result
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center p-4 overflow-auto">
-      <div className="w-full max-w-3xl bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl mt-8">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700">
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-start justify-center p-4 overflow-auto">
+      <div className="w-full max-w-3xl bg-surface border border-line rounded-xl shadow-[0_8px_24px_rgba(15,27,45,0.12)] mt-8">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-line">
           <div>
-            <h2 className="font-bold text-white">Screener Results</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <h2 className="font-bold text-primary">Screener Results</h2>
+            <p className="text-xs text-secondary mt-0.5">
               {results.length} stocks · ranked by confidence
               {analyzed_at && ` · ${new Date(analyzed_at).toLocaleTimeString()}`}
             </p>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white"><X className="w-5 h-5" /></button>
+          <button onClick={onClose} className="text-secondary hover:text-primary"><X className="w-5 h-5" /></button>
         </div>
 
         <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
           {/* Ranked table */}
-          <div className="overflow-x-auto rounded-lg border border-slate-800">
+          <div className="overflow-x-auto rounded-lg border border-line">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-slate-800/60 text-slate-400 text-xs text-left">
+                <tr className="bg-inset text-muted text-xs text-left">
                   <th className="px-4 py-2.5">Symbol</th>
                   <th className="px-4 py-2.5">Signal</th>
                   <th className="px-4 py-2.5 text-right">Confidence</th>
@@ -70,29 +70,29 @@ function BatchResultsPanel({ result, onClose }) {
                   <th className="px-4 py-2.5 text-right">Horizon</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800">
+              <tbody className="divide-y divide-line">
                 {results.map(r => {
                   const p   = r.prediction
                   const sig = SIGNAL_META[p.signal] || SIGNAL_META.HOLD
                   return (
-                    <tr key={r.symbol} className="hover:bg-slate-800/40 transition-colors">
-                      <td className="px-4 py-3 font-mono font-bold text-white">{r.symbol}</td>
+                    <tr key={r.symbol} className="hover:bg-raised transition-colors">
+                      <td className="px-4 py-3 font-mono font-bold text-primary">{r.symbol}</td>
                       <td className={`px-4 py-3 font-semibold whitespace-nowrap ${sig.color}`}>
                         {sig.icon} {p.signal?.replace('_', ' ')}
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="flex items-center justify-end gap-2">
-                          <div className="w-16 h-1.5 bg-slate-700 rounded-full overflow-hidden">
+                          <div className="w-16 h-1.5 bg-raised rounded-full overflow-hidden">
                             <div className={`h-full rounded-full ${sig.bar}`} style={{ width: `${p.confidence}%` }} />
                           </div>
                           <span className={`font-bold tabular-nums ${sig.color}`}>{p.confidence}%</span>
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right text-slate-300 tabular-nums">{p.entry_low}–{p.entry_high}</td>
-                      <td className="px-4 py-3 text-right text-emerald-400 tabular-nums font-semibold">{p.target1}</td>
-                      <td className="px-4 py-3 text-right text-emerald-300 tabular-nums">{p.target2}</td>
-                      <td className="px-4 py-3 text-right text-red-400 tabular-nums font-semibold">{p.stop_loss}</td>
-                      <td className="px-4 py-3 text-right text-slate-400 text-xs whitespace-nowrap">{p.time_horizon}</td>
+                      <td className="px-4 py-3 text-right text-secondary tabular-nums">{p.entry_low}–{p.entry_high}</td>
+                      <td className="px-4 py-3 text-right text-up tabular-nums font-semibold">{p.target1}</td>
+                      <td className="px-4 py-3 text-right text-up tabular-nums">{p.target2}</td>
+                      <td className="px-4 py-3 text-right text-down tabular-nums font-semibold">{p.stop_loss}</td>
+                      <td className="px-4 py-3 text-right text-muted text-xs whitespace-nowrap">{p.time_horizon}</td>
                     </tr>
                   )
                 })}
@@ -102,25 +102,25 @@ function BatchResultsPanel({ result, onClose }) {
 
           {/* Per-stock reasoning */}
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Trade Reasoning</p>
+            <p className="text-xs font-semibold text-muted uppercase tracking-wider">Trade Reasoning</p>
             {results.map(r => {
               const p   = r.prediction
               const sig = SIGNAL_META[p.signal] || SIGNAL_META.HOLD
               return (
-                <div key={r.symbol} className="bg-slate-800/60 rounded-xl px-4 py-3 space-y-1.5">
+                <div key={r.symbol} className="bg-inset rounded-lg px-4 py-3 space-y-1.5">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-bold text-white">{r.symbol}</span>
-                    {r.context?.info?.name && <span className="text-xs text-slate-500">{r.context.info.name}</span>}
+                    <span className="font-mono font-bold text-primary">{r.symbol}</span>
+                    {r.context?.info?.name && <span className="text-xs text-muted">{r.context.info.name}</span>}
                     <span className={`ml-auto text-xs font-semibold ${sig.color}`}>{sig.icon} {p.signal?.replace('_', ' ')}</span>
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed">{p.reasoning}</p>
+                  <p className="text-xs text-secondary leading-relaxed">{p.reasoning}</p>
                   {p.key_catalyst && (
-                    <p className="text-xs text-amber-400">⚡ {p.key_catalyst}</p>
+                    <p className="text-xs text-warn">⚡ {p.key_catalyst}</p>
                   )}
                   {p.risk_factors?.length > 0 && (
                     <div className="flex flex-wrap gap-1 pt-0.5">
                       {p.risk_factors.map((rf, i) => (
-                        <span key={i} className="text-[10px] text-red-400 bg-red-900/20 px-2 py-0.5 rounded-full">{rf}</span>
+                        <span key={i} className="text-[10px] text-warn bg-warn-tint px-2 py-0.5 rounded-full">{rf}</span>
                       ))}
                     </div>
                   )}
@@ -130,7 +130,7 @@ function BatchResultsPanel({ result, onClose }) {
           </div>
 
           {errors.length > 0 && (
-            <p className="text-xs text-slate-500">No data for: {errors.map(e => e.symbol).join(', ')}</p>
+            <p className="text-xs text-muted">No data for: {errors.map(e => e.symbol).join(', ')}</p>
           )}
         </div>
       </div>
@@ -225,16 +225,16 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
   const INDEX_ORDER = ['KSE100', 'KSE100PR', 'KMI30', 'KMIALLSHR']
 
   return (
-    <div className="p-6">
+    <div>
       {result && <BatchResultsPanel result={result} onClose={() => setResult(null)} />}
 
       {/* Header */}
       <div className="flex items-center justify-between mb-5">
         <div>
-          <h1 className="text-2xl font-bold text-white">PSX Table</h1>
-          <p className="text-slate-400 text-sm mt-1">
+          <h1 className="text-2xl font-bold text-primary">PSX Table</h1>
+          <p className="text-secondary text-sm mt-1">
             {stocks.length > 0 ? `${stocks.length} stocks` : 'Live market data'}
-            {data?.fetched_at && <span className="ml-2 text-slate-500">· fetched {data.fetched_at}</span>}
+            {data?.fetched_at && <span className="ml-2 text-muted">· fetched {data.fetched_at}</span>}
           </p>
         </div>
         <div className="flex gap-2">
@@ -242,7 +242,7 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
             <RefreshCw className={`w-4 h-4 ${loading?'animate-spin':''}`} />
             Reload
           </button>
-          <button className="btn-primary" onClick={liveRefresh} disabled={loading||refreshing}>
+          <button className="btn btn-primary" onClick={liveRefresh} disabled={loading||refreshing}>
             {refreshing
               ? <><Loader2 className="w-4 h-4 animate-spin" /> Fetching…</>
               : <><Zap className="w-4 h-4" /> Fetch Live PSX</>
@@ -252,7 +252,7 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
       </div>
 
       {refreshMsg && (
-        <div className="flex items-center gap-2 bg-emerald-900/30 border border-emerald-700/40 text-emerald-400 rounded-lg px-3 py-2 mb-4 text-xs">
+        <div className="flex items-center gap-2 bg-accent-tint border border-accent text-accent-strong rounded-lg px-3 py-2 mb-4 text-xs">
           ✓ {refreshMsg}
         </div>
       )}
@@ -266,39 +266,39 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
             const up       = chgN >= 0
             const hasLevel = idx.level != null
             return (
-              <div key={key} className="card px-4 py-3">
+              <div key={key} className="panel panel-accent px-4 py-3">
                 {/* Index name + stock count */}
                 <div className="flex items-center justify-between mb-1">
-                  <p className="text-xs font-bold text-slate-300">{idx.name}</p>
-                  <p className="text-[10px] text-slate-500">{idx.stocks != null ? `${idx.stocks} stocks` : ''}</p>
+                  <p className="text-xs font-bold text-secondary">{idx.name}</p>
+                  <p className="text-[10px] text-muted">{idx.stocks != null ? `${idx.stocks} stocks` : ''}</p>
                 </div>
 
                 {/* Actual index level or avg change */}
                 {hasLevel ? (
-                  <p className="text-lg font-bold text-white">
+                  <p className="text-lg font-bold text-primary font-mono num">
                     {Number(idx.level).toLocaleString('en-PK', { maximumFractionDigits: 0 })}
                   </p>
                 ) : (
-                  <p className={`text-lg font-bold ${up ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {up ? '+' : ''}{Number(chgN).toFixed(2)}%
+                  <p className={`text-lg font-bold font-mono num ${up ? 'text-up' : 'text-down'}`}>
+                    {up ? '+' : '−'}{Math.abs(Number(chgN)).toFixed(2)}%
                   </p>
                 )}
 
-                {/* Change % row */}
-                <p className={`text-xs flex items-center gap-0.5 mt-0.5 ${up ? 'text-emerald-400' : 'text-red-400'}`}>
+                {/* Change % row — tinted delta pill */}
+                <span className={`delta text-[11px] mt-1 ${up ? 'delta-up' : 'delta-down'}`}>
                   {up ? <TrendingUp className="w-3 h-3"/> : <TrendingDown className="w-3 h-3"/>}
-                  {up ? '+' : ''}{Number(chgN).toFixed(2)}%
-                  {idx.change_pct != null && idx.avg_chg != null && (
-                    <span className="text-slate-500 ml-1">(avg {idx.avg_chg >= 0 ? '+' : ''}{Number(idx.avg_chg).toFixed(2)}%)</span>
-                  )}
-                </p>
+                  {up ? '+' : '−'}{Math.abs(Number(chgN)).toFixed(2)}%
+                </span>
+                {idx.change_pct != null && idx.avg_chg != null && (
+                  <span className="text-muted text-[10px] ml-1">(avg {idx.avg_chg >= 0 ? '+' : ''}{Number(idx.avg_chg).toFixed(2)}%)</span>
+                )}
 
                 {/* Breadth: advancing / declining */}
                 {(idx.advancing != null) && (
-                  <div className="flex gap-2 mt-1.5 text-[10px]">
-                    <span className="text-emerald-500">▲ {idx.advancing}</span>
-                    <span className="text-red-500">▼ {idx.declining}</span>
-                    {idx.unchanged > 0 && <span className="text-slate-500">= {idx.unchanged}</span>}
+                  <div className="flex gap-2 mt-1.5 text-[10px] font-mono">
+                    <span className="text-up">▲ {idx.advancing}</span>
+                    <span className="text-down">▼ {idx.declining}</span>
+                    {idx.unchanged > 0 && <span className="text-muted">= {idx.unchanged}</span>}
                   </div>
                 )}
               </div>
@@ -309,22 +309,22 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
 
       {/* Selected stocks action bar */}
       {selected.length > 0 && (
-        <div className="card p-3 mb-4 flex flex-col gap-2 border-emerald-700/40 bg-emerald-900/10">
+        <div className="panel p-3 mb-4 flex flex-col gap-2 border-accent bg-accent-tint">
           <div className="flex items-center gap-3 flex-wrap">
-            <span className="text-sm font-medium text-emerald-400">{selected.length} stocks selected:</span>
+            <span className="text-sm font-medium text-accent-strong">{selected.length} stocks selected:</span>
             <div className="flex flex-wrap gap-1">
               {selected.map(sym => (
-                <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-slate-700 rounded text-xs font-mono text-white">
+                <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-surface border border-line rounded-full text-xs font-mono text-primary">
                   {sym}
-                  <button onClick={() => toggleStock(sym)} className="text-slate-400 hover:text-red-400">×</button>
+                  <button onClick={() => toggleStock(sym)} className="text-muted hover:text-danger">×</button>
                 </span>
               ))}
             </div>
             <div className="ml-auto flex items-center gap-2">
-              {analyzeErr && <span className="text-xs text-red-400">{analyzeErr}</span>}
-              <button className="btn-ghost text-xs text-rust hover:text-ivory" onClick={() => setSelected([])}>Clear</button>
+              {analyzeErr && <span className="text-xs text-danger">{analyzeErr}</span>}
+              <button className="btn-ghost text-xs text-danger" onClick={() => setSelected([])}>Clear</button>
               <button
-                className="btn btn-vine text-sm"
+                className="btn text-sm"
                 onClick={() => selected.length && window.dispatchEvent(new CustomEvent('psx:goto', {
                   detail: { page: 'deepdive', symbols: [...selected] },
                 }))}
@@ -333,7 +333,7 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
               >
                 Deep Dive → ({selected.length})
               </button>
-              <button className="btn-primary text-sm" onClick={analyzeSelected} disabled={analyzing}>
+              <button className="btn btn-primary text-sm" onClick={analyzeSelected} disabled={analyzing}>
                 {analyzing
                   ? <><Loader2 className="w-4 h-4 animate-spin"/>Analyzing {selected.length} stocks…</>
                   : <><Wand2 className="w-4 h-4"/>Quick Analyze ({selected.length})</>
@@ -342,16 +342,16 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
             </div>
           </div>
           {analyzing && (
-            <div className="text-xs text-slate-400 border-t border-slate-700/50 pt-2 space-y-1">
-              <p className="text-slate-500">Running parallel TA + AI analysis on:</p>
+            <div className="text-xs text-secondary border-t border-line pt-2 space-y-1">
+              <p className="text-muted">Running parallel TA + AI analysis on:</p>
               <div className="flex flex-wrap gap-1.5">
                 {selected.map(sym => (
-                  <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-violet-900/30 border border-violet-700/40 rounded text-violet-300 text-xs font-mono">
+                  <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-violet-tint rounded-full text-violet text-xs font-mono">
                     <Loader2 className="w-2.5 h-2.5 animate-spin" />{sym}
                   </span>
                 ))}
               </div>
-              <p className="text-slate-600 text-[10px]">Each stock: yfinance historical → TA indicators → GPT analysis · all parallel</p>
+              <p className="text-muted text-[10px]">Each stock: yfinance historical → TA indicators → GPT analysis · all parallel</p>
             </div>
           )}
         </div>
@@ -359,12 +359,12 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
 
       {/* Loading / error */}
       {loading && (
-        <div className="flex items-center justify-center py-16 gap-3 text-slate-400">
+        <div className="flex items-center justify-center py-16 gap-3 text-secondary">
           <Loader2 className="w-5 h-5 animate-spin"/> Loading PSX data…
         </div>
       )}
       {error && !loading && (
-        <div className="flex items-center gap-2 bg-red-900/20 border border-red-700/40 text-red-400 rounded-xl px-4 py-3 text-sm mb-4">
+        <div className="flex items-center gap-2 bg-down-tint border border-danger text-danger rounded-lg px-4 py-3 text-sm mb-4">
           <AlertCircle className="w-4 h-4"/> {error}
         </div>
       )}
@@ -374,28 +374,28 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
           {/* Filters */}
           <div className="flex flex-wrap gap-3 mb-4">
             <div className="relative flex-1 min-w-48">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400"/>
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted"/>
               <input type="text" value={search} onChange={e=>{setSearch(e.target.value);setPage(0)}}
                 placeholder="Search symbol or sector…"
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"/>
+                className="field pl-9"/>
             </div>
             <select value={sectorFilter} onChange={e=>{setSector(e.target.value);setPage(0)}}
-              className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500">
+              className="field w-auto">
               <option value="">All sectors</option>
               {sectors.map(s=><option key={s} value={s}>{s}</option>)}
             </select>
-            <span className="self-center text-sm text-slate-400">{filtered.length} results</span>
+            <span className="self-center text-sm text-secondary">{filtered.length} results</span>
           </div>
 
           {/* Table */}
-          <div className="card overflow-hidden">
+          <div className="panel overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="border-b border-slate-700 bg-slate-900/60">
+                  <tr className="border-b border-line-strong bg-inset">
                     <th className="px-2 py-2.5 w-8" title="Favorite">★</th>
                     <th className="px-3 py-2.5 w-10">
-                      <button className="text-slate-500 hover:text-slate-300 text-xs"
+                      <button className="text-muted hover:text-secondary text-xs"
                         onClick={() => {
                           const vis = paged.map(s => s.SYMBOL)
                           const allSel = vis.every(s => selected.includes(s))
@@ -406,24 +406,24 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
                     </th>
                     {COLS.map(col => (
                       <th key={col.key}
-                        className="px-3 py-2.5 text-left text-xs font-medium text-slate-400 whitespace-nowrap cursor-pointer hover:text-slate-200 select-none"
+                        className="px-3 py-2.5 text-left text-xs font-medium text-muted whitespace-nowrap cursor-pointer hover:text-primary select-none"
                         onClick={() => toggleSort(col.key)}>
                         <span className="flex items-center gap-1">
                           {col.label}
-                          <ArrowUpDown className={`w-3 h-3 ${sortKey===col.key?'text-emerald-400 opacity-100':'opacity-25'}`}/>
+                          <ArrowUpDown className={`w-3 h-3 ${sortKey===col.key?'text-accent opacity-100':'opacity-25'}`}/>
                         </span>
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800">
+                <tbody className="divide-y divide-line">
                   {paged.map((stock, i) => {
                     const chgNum = pct(stock['CHANGE (%)'])
                     const isKMI  = (stock['LISTED IN']||'').toLowerCase().includes('kmi')
                     const isSel  = selected.includes(stock.SYMBOL)
                     return (
                       <tr key={i}
-                        className={`hover:bg-slate-700/30 transition-colors cursor-pointer ${isSel?'bg-emerald-900/15':''}`}
+                        className={`hover:bg-raised transition-colors cursor-pointer ${isSel?'bg-accent-tint':''}`}
                         onClick={() => toggleStock(stock.SYMBOL)}>
                         <td className="px-2 py-2 text-center" onClick={e => e.stopPropagation()}>
                           {onToggleFavorite && (
@@ -432,25 +432,27 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
                         </td>
                         <td className="px-3 py-2 text-center">
                           {isSel
-                            ? <CheckSquare className="w-4 h-4 text-emerald-400 mx-auto"/>
-                            : <Square className="w-4 h-4 text-slate-600 mx-auto"/>
+                            ? <CheckSquare className="w-4 h-4 text-accent mx-auto"/>
+                            : <Square className="w-4 h-4 text-muted mx-auto"/>
                           }
                         </td>
-                        <td className="px-3 py-2 font-mono font-semibold text-white whitespace-nowrap">
+                        <td className="px-3 py-2 font-mono font-semibold text-primary whitespace-nowrap">
                           {stock.SYMBOL}
-                          {isKMI && <span className="ml-1 text-amber-400 text-xs">☪</span>}
+                          {isKMI && <span className="ml-1 text-warn text-xs">☪</span>}
                         </td>
-                        <td className="px-3 py-2 text-slate-400 text-xs max-w-32 truncate">{stock.SECTOR}</td>
-                        <td className="px-3 py-2 text-slate-500 text-xs whitespace-nowrap">{stock['LISTED IN']}</td>
-                        <td className="px-3 py-2 text-slate-300 text-right font-mono">{stock.LDCP}</td>
-                        <td className="px-3 py-2 text-slate-300 text-right font-mono">{stock.OPEN}</td>
-                        <td className="px-3 py-2 text-emerald-400 text-right font-mono">{stock.HIGH}</td>
-                        <td className="px-3 py-2 text-red-400 text-right font-mono">{stock.LOW}</td>
-                        <td className="px-3 py-2 text-white text-right font-mono font-semibold">{stock.CURRENT}</td>
-                        <td className={`px-3 py-2 text-right font-mono font-semibold whitespace-nowrap ${chgNum>0?'text-emerald-400':chgNum<0?'text-red-400':'text-slate-400'}`}>
-                          {chgNum>0?'+':''}{stock['CHANGE (%)']}
+                        <td className="px-3 py-2 text-secondary text-xs max-w-32 truncate">{stock.SECTOR}</td>
+                        <td className="px-3 py-2 text-muted text-xs whitespace-nowrap">{stock['LISTED IN']}</td>
+                        <td className="px-3 py-2 text-secondary text-right font-mono">{stock.LDCP}</td>
+                        <td className="px-3 py-2 text-secondary text-right font-mono">{stock.OPEN}</td>
+                        <td className="px-3 py-2 text-up text-right font-mono">{stock.HIGH}</td>
+                        <td className="px-3 py-2 text-down text-right font-mono">{stock.LOW}</td>
+                        <td className="px-3 py-2 text-primary text-right font-mono font-semibold">{stock.CURRENT}</td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <span className={`delta text-[11px] ${chgNum>0?'delta-up':chgNum<0?'delta-down':'delta-flat'}`}>
+                            {chgNum>0?'+':chgNum<0?'−':''}{String(stock['CHANGE (%)']).replace('-','')}
+                          </span>
                         </td>
-                        <td className="px-3 py-2 text-slate-400 text-right font-mono text-xs">{stock.VOLUME}</td>
+                        <td className="px-3 py-2 text-secondary text-right font-mono text-xs">{stock.VOLUME}</td>
                       </tr>
                     )
                   })}
@@ -460,7 +462,7 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
           </div>
 
           {totalPages > 1 && (
-            <div className="flex items-center justify-between mt-4 text-sm text-slate-400">
+            <div className="flex items-center justify-between mt-4 text-sm text-secondary">
               <span>Page {page+1} of {totalPages}</span>
               <div className="flex gap-2">
                 <button className="btn-ghost" onClick={()=>setPage(p=>Math.max(0,p-1))} disabled={page===0}>Prev</button>
@@ -473,9 +475,9 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
 
       {!loading && !error && stocks.length === 0 && (
         <div className="text-center py-16">
-          <BarChart2 className="w-12 h-12 text-slate-600 mx-auto mb-3"/>
-          <p className="text-slate-400">No PSX data found.</p>
-          <p className="text-slate-500 text-sm mt-1">Click "Fetch Live PSX" to load stock data.</p>
+          <BarChart2 className="w-12 h-12 text-muted mx-auto mb-3"/>
+          <p className="text-secondary">No PSX data found.</p>
+          <p className="text-muted text-sm mt-1">Click "Fetch Live PSX" to load stock data.</p>
         </div>
       )}
     </div>

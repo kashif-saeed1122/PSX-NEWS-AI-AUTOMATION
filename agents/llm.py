@@ -8,12 +8,17 @@ automatically from the environment.
 from crewai import LLM
 
 
-def gpt_mini(temperature: float = 0.2) -> LLM:
-    """Cheap, fast model for News Analyst, Scout, and Content Writer."""
+def gpt_mini(temperature: float = 0.2, max_tokens: int = 4000) -> LLM:
+    """Cheap, fast model for News Analyst, Triage, and Content Writer.
+
+    `max_tokens` is the OUTPUT budget — raise it for agents that emit large
+    structured output (the News briefing and the long-form Content report);
+    keep it small for terse output (Triage verdicts) to control cost.
+    """
     return LLM(
         model="gpt-4.1-mini",
         temperature=temperature,
-        max_tokens=4000,
+        max_tokens=max_tokens,
     )
 
 
@@ -26,5 +31,7 @@ def gpt_4o(temperature: float = 0.2) -> LLM:
     return LLM(
         model="gpt-4o",
         temperature=temperature,
-        max_tokens=8000,
+        # Deeper 6-step reasoning chains across 40 picks (BUYs verbose, AVOIDs
+        # terse) need headroom — 16384 is gpt-4o's max output.
+        max_tokens=16000,
     )

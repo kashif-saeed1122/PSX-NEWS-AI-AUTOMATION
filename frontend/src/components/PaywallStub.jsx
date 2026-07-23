@@ -10,9 +10,8 @@ export function tierAtLeast(required) {
 }
 
 /**
- * Renders a paywall message in the editorial-brutalism language with a
- * preview of what the user is missing and an Upgrade CTA. Used to wrap
- * pages and components gated by tier.
+ * Renders a paywall message with a preview of what the user is missing and
+ * an Upgrade CTA. Used to wrap pages and components gated by tier.
  *
  * Props:
  *   required   - 'basic' | 'pro'
@@ -56,39 +55,39 @@ export default function PaywallStub({ required = 'basic', pageLabel = 'This sect
   return (
     <div className="max-w-[1100px] mx-auto pt-2 pb-12 anim-rise">
       {/* Hero */}
-      <header className="editorial-rule-double pb-3">
+      <header className="border-b border-line pb-4">
         <div className="flex items-baseline justify-between mb-3">
-          <div className="eyebrow-vine">LOCKED · REQUIRES {required.toUpperCase()}</div>
+          <div className="eyebrow-accent">LOCKED · REQUIRES {required.toUpperCase()}</div>
           <div className="eyebrow">{pageLabel}</div>
         </div>
-        <h1 className="masthead">
+        <h1 className="masthead text-3xl lg:text-4xl">
           You're seeing the teaser.
-          <span className="block mt-3 italic font-light" style={{ color: 'var(--ghost)' }}>
+          <span className="block mt-3 italic font-light text-secondary">
             The desk is upstairs.
           </span>
         </h1>
-        <p className="text-ghost text-sm mt-4 max-w-2xl">{reason || defaultReason}</p>
+        <p className="text-secondary text-sm mt-4 max-w-2xl">{reason || defaultReason}</p>
       </header>
 
       {/* What you unlock */}
-      <section className="mt-8 panel p-6 lg:p-8" style={{ background: 'var(--ash)' }}>
+      <section className="mt-8 panel panel-accent p-6 lg:p-8">
         <div className="flex items-baseline justify-between mb-4">
-          <div className="eyebrow-ivory">WHAT THE {required.toUpperCase()} DESK GIVES YOU</div>
+          <div className="eyebrow text-primary">WHAT THE {required.toUpperCase()} DESK GIVES YOU</div>
           {reqTier && (
-            <div className="font-mono text-ivory text-base num">
-              Rs {reqTier.price_pkr.toLocaleString()}<span className="text-mute text-sm">/mo</span>
+            <div className="font-mono text-primary text-base num">
+              Rs {reqTier.price_pkr.toLocaleString()}<span className="text-muted text-sm">/mo</span>
             </div>
           )}
         </div>
 
         <ul className="space-y-2.5">
           {(bullets.length ? bullets : (reqTier?.features || [])).map((b, i) => (
-            <li key={i} className="flex items-baseline gap-3 text-ivory text-sm leading-relaxed">
+            <li key={i} className="flex items-baseline gap-3 text-primary text-sm leading-relaxed">
               {b.startsWith('──') ? (
-                <span className="eyebrow w-full pt-3 pb-1 block border-t border-smoke">{b.replace(/─/g, '').trim()}</span>
+                <span className="eyebrow w-full pt-3 pb-1 block border-t border-line">{b.replace(/─/g, '').trim()}</span>
               ) : (
                 <>
-                  <span style={{ color: 'var(--vine)' }}>—</span>
+                  <span className="text-accent">—</span>
                   <span>{b}</span>
                 </>
               )}
@@ -97,16 +96,16 @@ export default function PaywallStub({ required = 'basic', pageLabel = 'This sect
         </ul>
 
         {/* CTAs */}
-        <div className="flex flex-wrap items-center gap-4 mt-8 pt-6 border-t border-smoke">
+        <div className="flex flex-wrap items-center gap-4 mt-8 pt-6 border-t border-line">
           {myTier === 'free' && (
             <button onClick={startTrial} disabled={busy} className="btn btn-primary">
               {busy ? 'Starting…' : 'Start 7-day Pro trial — no card →'}
             </button>
           )}
-          <button onClick={onGoPricing} className="btn btn-vine">
+          <button onClick={onGoPricing} className="btn">
             View plans &amp; pay →
           </button>
-          <span className="font-mono text-[10px] uppercase tracking-wider text-mute">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
             JazzCash · EasyPaisa · Bank · Manual confirm
           </span>
         </div>
@@ -114,11 +113,11 @@ export default function PaywallStub({ required = 'basic', pageLabel = 'This sect
 
       {/* Quote-style proof line */}
       <section className="mt-10 max-w-2xl">
-        <div className="editorial-rule pt-4">
-          <p className="font-display italic text-xl leading-snug" style={{ color: 'var(--ghost)' }}>
+        <div className="border-t border-line pt-4">
+          <p className="font-display italic text-xl leading-snug text-secondary">
             "We don't sell tips — we sell the reasoning behind them. Every BUY pick walks through six checks before it lands on your screen."
           </p>
-          <div className="font-mono text-[10px] uppercase tracking-wider text-mute mt-3">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-muted mt-3">
             — PSX Trading Desk · Pro feature spec
           </div>
         </div>

@@ -1,11 +1,19 @@
 """
-PSX Trading Crew — sequential 4-agent pipeline.
+PSX Trading Crew — @CrewBase, 3-tier funnel.
 
-Flow:
-    1. (Python)   Pre-filter all data
-    2. (Python)   Render prompt templates with the pre-filtered inputs
-    3. (CrewAI)   News Analyst -> Scout -> Stock Picker -> Content Writer
-    4. (Python)   Assemble the legacy report_*.json shape for the frontend
+Pipeline (orchestrated by the sync `run_psx_pipeline` wrapper, because the
+parallel triage fan-out cannot live inside a single sequential kickoff):
+
+    1. (Python)   prepare(): concurrent data loaders + ONE signals compute +
+                  Tier 0 deterministic screen of ~500 stocks -> wide, sector-
+                  diverse candidate pool (~60 bullish + ~20 bearish).
+    2. (CrewAI)   intel_crew: News Analyst -> NewsBriefing.
+    3. (CrewAI)   triage_crew via kickoff_for_each_async: Tier 1 — concurrent
+                  gpt-mini batches score every candidate (keep/drop + conviction)
+                  -> ~20 bullish + ~10 bearish survivors.
+    4. (CrewAI)   report_crew: Stock Picker (Tier 2 deep-dive, tools mandated)
+                  -> Content Writer.
+    5. (Python)   Assemble the legacy report_*.json shape + Postgres dual-write.
 
 Public entry point:
 
@@ -15,25 +23,32 @@ Public entry point:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from datetime import datetime, timedelta
 from typing import Any
 
-import yaml
 from crewai import Agent, Crew, Process, Task
+from crewai.project import CrewBase, agent, task, crew
 from dotenv import load_dotenv
 
 from agents.llm import gpt_4o, gpt_mini
 from agents.schemas import (
     ContentBundle,
     NewsBriefing,
-    ScoutShortlist,
     TradingReport,
+    TriageBatch,
 )
 from agents.skills import data_loaders, learning, prefilter, technicals
-from agents.skills.tools import get_insider_history, get_stock_signals
+from agents.skills.technicals import _diverse_take
+from agents.skills.tools import (
+    clear_signals_cache,
+    get_insider_history,
+    get_stock_signals,
+    set_signals_cache,
+)
 
 # Dual-write to Postgres.
 try:
@@ -54,15 +69,17 @@ logger = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS_DIR = os.path.join(_HERE, "prompts")
-CONFIG_DIR  = os.path.join(_HERE, "config")
+
+# ─── Funnel tuning ───────────────────────────────────────────────
+TRIAGE_BATCH_SIZE     = 10
+MAX_TRIAGE_BATCHES    = 8      # hard cap so triage cost can never explode
+SURVIVORS_BULLISH     = 20
+SURVIVORS_BEARISH     = 10
+SURVIVOR_SECTOR_CAP   = 4
+SURVIVOR_MIN_SHARIAH  = 8
 
 
-# ─── YAML + template helpers ─────────────────────────────────────
-
-def _load_yaml(filename: str) -> dict:
-    with open(os.path.join(CONFIG_DIR, filename), encoding="utf-8") as f:
-        return yaml.safe_load(f)
-
+# ─── Template helper ─────────────────────────────────────────────
 
 def _render(template_name: str, **vars: Any) -> str:
     """Render a .md prompt template with {{var}} placeholders."""
@@ -106,30 +123,55 @@ def _format_sector_ranking(rows: list[dict], top_n: int = 12) -> str:
     return "\n".join(lines)
 
 
+def _num(v, fmt: str = "{:.0f}") -> str:
+    """Format a numeric signal, rendering None/missing as '?'."""
+    if v is None or v == "":
+        return "?"
+    try:
+        return fmt.format(float(v))
+    except (ValueError, TypeError):
+        return "?"
+
+
 def _format_stock_row(s: dict) -> str:
     sc = "S" if s.get("shariah_compliant") else " "
     insider = s.get("insider_signal", "") or "-"
     fipi    = s.get("fipi_signal", "") or "-"
-    return (
+    # Raw numbers next to the categorical labels so the LLM reasons on magnitudes.
+    rsi  = f"{s.get('rsi_label', '?')[:5]:5s}({_num(s.get('rsi14'))})"
+    vol  = f"{s.get('vol_label', '?')[:6]:6s}({_num(s.get('vol_ratio'), '{:.1f}')}x)"
+    w52  = f"52wH:{_num(s.get('w52_high_pct'), '{:+.1f}')}%"
+    row = (
         f"{s['symbol']:8s} [{sc}] "
         f"Rs{s.get('current_price', '?'):>8s}  "
         f"chg:{s.get('change_pct', '?'):>7s}  "
         f"vol:{s.get('volume', '?'):>10s}  "
-        f"RSI:{s.get('rsi_label', '?')[:5]:5s}  "
+        f"RSI:{rsi:12s}  "
         f"SMA:{s.get('sma_signal', '?')[:12]:12s}  "
-        f"VOL:{s.get('vol_label', '?')[:6]:6s}  "
+        f"VOL:{vol:16s}  "
+        f"{w52:11s}  "
         f"INS:{insider[:18]:18s}  "
         f"FIPI:{fipi[:18]:18s}  "
         f"score:{s.get('score', 0):+.1f}  "
-        f"sector:{s.get('sector', '')[:20]} | "
-        f"{s.get('rationale', '')}"
+        f"sector:{s.get('sector', '')[:20]}"
     )
+    # Triage survivors carry a conviction + one-line rationale; show it when present.
+    if s.get("conviction") is not None:
+        row += f"  conv:{s.get('conviction')}  why:{s.get('why', '')}"
+    else:
+        row += f" | {s.get('rationale', '')}"
+    return row
 
 
 def _format_shortlist(stocks: list[dict]) -> str:
     if not stocks:
         return "(empty)"
     return "\n".join(_format_stock_row(s) for s in stocks)
+
+
+def _format_bullets(items: list[str]) -> str:
+    items = [i for i in (items or []) if i]
+    return "\n".join(f"- {i}" for i in items) or "(none)"
 
 
 def _format_news_stories_block(briefing: NewsBriefing | None) -> str:
@@ -197,10 +239,10 @@ def _format_indices(psx_data: dict) -> str:
     return "\n".join(lines)
 
 
-# ─── Crew construction ───────────────────────────────────────────
+# ─── Agent + token helpers ───────────────────────────────────────
 
-def _build_agent(yaml_def: dict, llm, tools=None) -> Agent:
-    return Agent(
+def _build_agent(yaml_def: dict, llm, tools=None, max_iter: int | None = None) -> Agent:
+    kw: dict[str, Any] = dict(
         role=yaml_def["role"].strip(),
         goal=yaml_def["goal"].strip(),
         backstory=yaml_def["backstory"].strip(),
@@ -209,6 +251,277 @@ def _build_agent(yaml_def: dict, llm, tools=None) -> Agent:
         allow_delegation=yaml_def.get("allow_delegation", False),
         tools=tools or [],
     )
+    if max_iter is not None:
+        kw["max_iter"] = max_iter
+    return Agent(**kw)
+
+
+def _tokens_of(crew_output) -> int:
+    tu = getattr(crew_output, "token_usage", None)
+    return (getattr(tu, "total_tokens", 0) or 0) if tu is not None else 0
+
+
+def _select_survivors(items: list[dict], *, n: int, cap: int, min_shariah: int) -> list[dict]:
+    """Pick `n` survivors from a conviction-sorted list, reserving a Shariah
+    minimum and capping any one sector, then restore conviction order."""
+    counts: dict[str, int] = {}
+    shariah_first = [s for s in items if s.get("shariah_compliant")]
+    reserved = _diverse_take(shariah_first, min_shariah, cap, counts)
+    reserved_syms = {s["symbol"] for s in reserved}
+    remaining = [s for s in items if s["symbol"] not in reserved_syms]
+    out = reserved + _diverse_take(remaining, max(0, n - len(reserved)), cap, counts)
+    out.sort(key=lambda x: (x.get("conviction", 0), x.get("score", 0)), reverse=True)
+    return out
+
+
+# ─── Crew definition ─────────────────────────────────────────────
+
+@CrewBase
+class PsxCrew:
+    """The PSX trading crew. agents.yaml + tasks.yaml are the live config.
+
+    Agents and tasks use the idiomatic @agent/@task decorators. Three crew
+    builders are exposed instead of one @crew: the News stage, the parallel
+    Triage fan-out (kickoff_for_each_async), and the Picker->Writer report
+    stage cannot share a single sequential kickoff.
+    """
+
+    agents_config = "config/agents.yaml"
+    tasks_config  = "config/tasks.yaml"
+
+    def __init__(self, *, free_wa_link: str = "", paid_channel_link: str = "",
+                 days_back: int = 1) -> None:
+        self.free_wa_link = free_wa_link
+        self.paid_channel_link = paid_channel_link
+        self.days_back = days_back
+        # Filled by prepare():
+        self._psx_data: dict = {}
+        self._nccpl: dict = {}
+        self._articles: list[dict] = []
+        self._signals_map: dict = {}
+        self._scored: dict = {}
+        self._sector_rank: list[dict] = []
+        self._bullish: list[dict] = []
+        self._bearish: list[dict] = []
+        self._learning_ctx: str = ""
+        self._today: str = ""
+        self._yesterday: str = ""
+        self._triage_tokens: int = 0
+
+    # ── Deterministic prep: concurrent loaders + single signals compute + Tier 0
+    def prepare(self) -> None:
+        self._today     = datetime.now().strftime("%Y-%m-%d")
+        self._yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+
+        async def _load_all():
+            return await asyncio.gather(
+                asyncio.to_thread(data_loaders.load_psx_universe),
+                asyncio.to_thread(data_loaders.load_news_articles, self.days_back),
+                asyncio.to_thread(data_loaders.load_nccpl),
+            )
+
+        psx, articles_raw, nccpl = asyncio.run(_load_all())
+        self._psx_data, self._nccpl = psx, nccpl
+
+        # Mark prior sessions' outcomes — WRITES a file, must be sequential.
+        learning.update_outcomes(psx)
+
+        self._articles = prefilter.dedupe_headlines(articles_raw)
+        logger.info("Articles: %d raw -> %d deduped", len(articles_raw), len(self._articles))
+
+        # Compute the signal map ONCE and share it with the picker's tool.
+        self._signals_map = technicals.load_signals_map()
+        set_signals_cache(self._signals_map)
+
+        self._sector_rank = technicals.sector_momentum(psx)
+        self._scored = technicals.score_universe(psx, signals_map=self._signals_map)
+        self._bullish = technicals.annotate_with_nccpl(self._scored["bullish"], nccpl)
+        self._bearish = technicals.annotate_with_nccpl(self._scored["bearish"], nccpl)
+        logger.info("Tier 0: %d scored -> pool %d bullish + %d bearish",
+                    len(self._scored["all_scored"]), len(self._bullish), len(self._bearish))
+
+        self._learning_ctx = learning.build_learning_context()
+
+    # ── Agents ───────────────────────────────────────────────────
+    @agent
+    def news_analyst(self) -> Agent:
+        # 8-10 stories, each with a 5-step chain + flat fields — needs headroom.
+        return _build_agent(self.agents_config["news_analyst"], gpt_mini(max_tokens=8000))
+
+    @agent
+    def triage_scout(self) -> Agent:
+        # Terse verdicts only — keep the output budget small for cost.
+        return _build_agent(self.agents_config["triage_scout"], gpt_mini())
+
+    @agent
+    def stock_picker(self) -> Agent:
+        # The picker is mandated to call both tools for every BUY (~20 BUYs ×
+        # 2 tools); the default max_iter of 25 would truncate it, so give it
+        # generous headroom (tool calls are cheap local DB reads).
+        return _build_agent(
+            self.agents_config["stock_picker"], gpt_4o(),
+            tools=[get_stock_signals, get_insider_history],
+            max_iter=60,
+        )
+
+    @agent
+    def content_writer(self) -> Agent:
+        # Four posts in one shot, incl. a long-form comprehensive report —
+        # by far the largest output in the crew.
+        return _build_agent(self.agents_config["content_writer"], gpt_mini(max_tokens=16000))
+
+    # ── Tasks (description/expected_output/agent from tasks.yaml) ─
+    @task
+    def news_analysis(self) -> Task:
+        return Task(config=self.tasks_config["news_analysis"], output_pydantic=NewsBriefing)
+
+    @task
+    def stock_triage(self) -> Task:
+        return Task(config=self.tasks_config["stock_triage"], output_pydantic=TriageBatch)
+
+    @task
+    def stock_picking(self) -> Task:
+        return Task(config=self.tasks_config["stock_picking"], output_pydantic=TradingReport)
+
+    @task
+    def content_writing(self) -> Task:
+        return Task(
+            config=self.tasks_config["content_writing"],
+            context=[self.stock_picking()],
+            output_pydantic=ContentBundle,
+        )
+
+    # ── Crew builders ────────────────────────────────────────────
+    def intel_crew(self) -> Crew:
+        return Crew(agents=[self.news_analyst()], tasks=[self.news_analysis()],
+                    process=Process.sequential, verbose=False)
+
+    def triage_crew(self) -> Crew:
+        # Kicked off via kickoff_for_each_async over candidate batches.
+        return Crew(agents=[self.triage_scout()], tasks=[self.stock_triage()],
+                    process=Process.sequential, verbose=False)
+
+    @crew
+    def report_crew(self) -> Crew:
+        picker = self.stock_picking()
+        writer = self.content_writing()
+        return Crew(agents=[self.stock_picker(), self.content_writer()],
+                    tasks=[picker, writer], process=Process.sequential, verbose=False)
+
+    # ── Prompt-body renderers (fully rendered, injected via {…_body}) ─
+    def news_body(self) -> str:
+        return _render(
+            "news_analyst.md",
+            today=self._today, yesterday=self._yesterday,
+            article_count=len(self._articles),
+            articles_block=_format_articles(self._articles),
+        )
+
+    def _news_context_block(self, nb: NewsBriefing) -> str:
+        return (
+            f"Overall sentiment: {nb.overall_sentiment}\n"
+            f"{nb.sentiment_reasoning}\n\n"
+            f"Headlines:\n{_format_news_headlines(nb)}\n\n"
+            f"Sector outlook:\n{_format_sector_outlook(nb)}"
+        )
+
+    def triage_body(self, batch: list[dict], news_ctx: str) -> str:
+        return _render(
+            "triage_scout.md",
+            today=self._today,
+            news_context_block=news_ctx,
+            candidates_block=_format_shortlist(batch),
+        )
+
+    def picker_body(self, nb: NewsBriefing, survivors: dict) -> str:
+        return _render(
+            "stock_picker.md",
+            today=self._today,
+            learning_context=self._learning_ctx,
+            news_sentiment=nb.overall_sentiment,
+            news_sentiment_reasoning=nb.sentiment_reasoning,
+            news_stories_block=_format_news_stories_block(nb),
+            macro_block=_format_macro(nb),
+            shariah_market_note=nb.shariah_market_note or "(none)",
+            risks_block=_format_bullets(nb.key_risks),
+            opps_block=_format_bullets(nb.key_opportunities),
+            sector_ranking_block=_format_sector_ranking(self._sector_rank),
+            bullish_block=_format_shortlist(survivors["bullish"]),
+            bearish_block=_format_shortlist(survivors["bearish"]),
+            indices_block=_format_indices(self._psx_data),
+        )
+
+    def writer_body(self, nb: NewsBriefing) -> str:
+        ins = self._nccpl.get("insider", {})
+        fipi = self._nccpl.get("fipi", {})
+        return _render(
+            "content_writer.md",
+            today=self._today,
+            free_wa_link=self.free_wa_link or "(no link configured)",
+            paid_channel_link=self.paid_channel_link or "(no link configured)",
+            trading_report_json="(provided as task context — the full TradingReport)",
+            news_briefing_json=json.dumps(nb.model_dump(), ensure_ascii=False),
+            insider_buy_count=len(ins.get("buy_signals", [])),
+            insider_sell_count=len(ins.get("sell_signals", [])),
+            foreign_buy_count=len(fipi.get("foreign_buying", [])),
+            foreign_sell_count=len(fipi.get("foreign_selling", [])),
+        )
+
+    # ── Tier 1: concurrent triage ────────────────────────────────
+    def run_triage(self, nb: NewsBriefing) -> dict:
+        """Score the candidate pool in concurrent gpt-mini batches and return
+        the survivor shortlists. Degrades gracefully to the deterministic pool
+        if triage errors out."""
+        pool = list(self._bullish) + list(self._bearish)
+        if not pool:
+            return {"bullish": [], "bearish": []}
+
+        batches = [pool[i:i + TRIAGE_BATCH_SIZE]
+                   for i in range(0, len(pool), TRIAGE_BATCH_SIZE)][:MAX_TRIAGE_BATCHES]
+        dropped = len(pool) - sum(len(b) for b in batches)
+        if dropped:
+            logger.info("Triage cap: %d lowest-scored candidates not triaged", dropped)
+
+        news_ctx = self._news_context_block(nb)
+        inputs = [{"triage_body": self.triage_body(b, news_ctx)} for b in batches]
+
+        verdicts: dict[str, Any] = {}
+        try:
+            results = asyncio.run(self.triage_crew().kickoff_for_each_async(inputs=inputs))
+            for out in results:
+                self._triage_tokens += _tokens_of(out)
+                tb = getattr(out, "pydantic", None)
+                for v in (tb.verdicts if tb else []):
+                    verdicts[v.symbol.upper()] = v
+        except Exception as e:
+            logger.warning("Triage failed (%s); falling back to deterministic pool", e)
+
+        def _keep(items: list[dict]) -> list[dict]:
+            out: list[dict] = []
+            for s in items:
+                v = verdicts.get(s["symbol"].upper())
+                s2 = dict(s)
+                if v is None:
+                    # No verdict (triage gap/failure): keep on the pre-filter score
+                    # so we never silently lose a candidate.
+                    s2["conviction"] = int(max(0, min(100, s.get("score", 0) * 10)))
+                    s2["why"] = "(no triage verdict; kept on pre-filter score)"
+                    out.append(s2)
+                elif v.keep:
+                    s2["conviction"] = v.conviction
+                    s2["why"] = v.why
+                    out.append(s2)
+            out.sort(key=lambda x: (x.get("conviction", 0), x.get("score", 0)), reverse=True)
+            return out
+
+        survivors_bull = _select_survivors(
+            _keep(self._bullish), n=SURVIVORS_BULLISH,
+            cap=SURVIVOR_SECTOR_CAP, min_shariah=SURVIVOR_MIN_SHARIAH,
+        )
+        survivors_bear = _diverse_take(_keep(self._bearish), SURVIVORS_BEARISH, SURVIVOR_SECTOR_CAP)
+        logger.info("Tier 1: survivors %d bullish + %d bearish",
+                    len(survivors_bull), len(survivors_bear))
+        return {"bullish": survivors_bull, "bearish": survivors_bear}
 
 
 # ─── Main entry ──────────────────────────────────────────────────
@@ -220,7 +533,7 @@ def run_psx_pipeline(
     days_back: int = 1,
     save_history: bool = True,
 ) -> dict:
-    """Run the 4-agent CrewAI pipeline and return the legacy report shape.
+    """Run the 3-tier CrewAI pipeline and return the legacy report shape.
 
     Returns:
         {
@@ -230,200 +543,76 @@ def run_psx_pipeline(
           "tokens_used": int,
         }
     """
-    # ─── 1. Deterministic pre-filtering ───────────────────────────
-    psx_data = data_loaders.load_psx_universe()
-    learning.update_outcomes(psx_data)
+    psx = PsxCrew(free_wa_link=free_wa_link, paid_channel_link=paid_channel_link,
+                  days_back=days_back)
+    try:
+        # 1. Deterministic prep + Tier 0
+        psx.prepare()
 
-    articles_raw = data_loaders.load_news_articles(days_back=days_back)
-    articles     = prefilter.dedupe_headlines(articles_raw)
-    logger.info("Articles: %d raw -> %d deduped", len(articles_raw), len(articles))
+        # 2. News (Tier-0 context for triage + picker)
+        intel = psx.intel_crew()
+        intel_out = intel.kickoff(inputs={"news_body": psx.news_body()})
+        news_briefing: NewsBriefing = psx.news_analysis().output.pydantic
 
-    sector_rank = technicals.sector_momentum(psx_data)
-    scored = technicals.score_universe(psx_data, top_bullish=20, top_bearish=10)
-    nccpl = data_loaders.load_nccpl()
-    bullish = technicals.annotate_with_nccpl(scored["bullish"], nccpl)
-    bearish = technicals.annotate_with_nccpl(scored["bearish"], nccpl)
-    logger.info("Universe scored: %d total, %d bullish, %d bearish",
-                len(scored["all_scored"]), len(bullish), len(bearish))
+        # 3. Tier 1 — concurrent triage -> survivors
+        survivors = psx.run_triage(news_briefing)
 
-    learning_ctx = learning.build_learning_context()
+        # 4. Tier 2 — deep-dive picker + content writer
+        report = psx.report_crew()
+        report_out = report.kickoff(inputs={
+            "picker_body": psx.picker_body(news_briefing, survivors),
+            "writer_body": psx.writer_body(news_briefing),
+        })
+        trading_report: TradingReport = psx.stock_picking().output.pydantic
+        content_bundle: ContentBundle = psx.content_writing().output.pydantic
 
-    today     = datetime.now().strftime("%Y-%m-%d")
-    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        # 5. Assemble legacy shape
+        total_tokens = (_tokens_of(intel_out) + psx._triage_tokens + _tokens_of(report_out))
 
-    # ─── 2. Render the static parts of each prompt template ──────
-    news_prompt = _render(
-        "news_analyst.md",
-        today=today,
-        yesterday=yesterday,
-        article_count=len(articles),
-        articles_block=_format_articles(articles),
-    )
+        today = psx._today
+        news_dict   = news_briefing.model_dump()
+        report_dict = trading_report.model_dump()
+        report_dict["report_date"]    = today
+        report_dict["generated_at"]   = datetime.now().isoformat()
+        report_dict["tokens_used"]    = total_tokens
+        report_dict["agent_pipeline"] = "crewai"
 
-    sector_ranking_block = _format_sector_ranking(sector_rank)
-    bullish_block = _format_shortlist(bullish)
-    bearish_block = _format_shortlist(bearish)
+        if save_history:
+            try:
+                learning.save_to_history(report_dict)
+            except Exception as e:
+                logger.warning("Failed to save trading history: %s", e)
 
-    # Scout + Picker prompts reference upstream task output, but CrewAI's
-    # `context=[task]` passes the structured handoff automatically. We
-    # embed the deterministic pre-filter data here and let CrewAI inject
-    # the upstream agents' outputs via context.
-    scout_prompt = _render(
-        "sector_tech_scout.md",
-        today=today,
-        universe_size=len(scored["all_scored"]),
-        bullish_count=len(bullish),
-        bearish_count=len(bearish),
-        sector_ranking_block=sector_ranking_block,
-        bullish_block=bullish_block,
-        bearish_block=bearish_block,
-        news_sentiment="(see prior task output for News Analyst's full briefing)",
-        news_sentiment_reasoning="",
-        news_headlines_block="(see prior task output)",
-        news_sector_outlook_block="(see prior task output)",
-    )
+        # Postgres dual-write
+        db_meta = {}
+        if _DB_ENABLED:
+            safe(update_pick_outcomes, psx._psx_data)
+            run_id = safe(save_pipeline_run, "crewai", total_tokens, "ok")
+            if run_id is not None:
+                briefing_id = safe(save_news_briefing, run_id, news_dict)
+                report_id   = safe(save_trading_report_with_picks, run_id, report_dict)
+                db_meta = {
+                    "pipeline_run_id":   str(run_id),
+                    "news_briefing_id":  str(briefing_id) if briefing_id else None,
+                    "trading_report_id": str(report_id)   if report_id   else None,
+                }
+                logger.info("DB write OK: pipeline_run %s, briefing %s, report %s",
+                            run_id, briefing_id, report_id)
 
-    picker_prompt = _render(
-        "stock_picker.md",
-        today=today,
-        learning_context=learning_ctx,
-        news_sentiment="(see prior task outputs for full News Analyst briefing)",
-        news_sentiment_reasoning="",
-        news_stories_block="(see prior task outputs)",
-        macro_block="(see prior task outputs)",
-        shariah_market_note="(see prior task outputs)",
-        risks_block="(see prior task outputs)",
-        opps_block="(see prior task outputs)",
-        sector_ranking_block=sector_ranking_block,
-        bullish_block=bullish_block,
-        bearish_block=bearish_block,
-        indices_block=_format_indices(psx_data),
-    )
-
-    nccpl_counts = {
-        "insider_buy_count":  len(nccpl["insider"].get("buy_signals",  [])),
-        "insider_sell_count": len(nccpl["insider"].get("sell_signals", [])),
-        "foreign_buy_count":  len(nccpl["fipi"].get("foreign_buying",  [])),
-        "foreign_sell_count": len(nccpl["fipi"].get("foreign_selling", [])),
-    }
-    content_prompt = _render(
-        "content_writer.md",
-        today=today,
-        free_wa_link=free_wa_link or "(no link configured)",
-        paid_channel_link=paid_channel_link or "(no link configured)",
-        trading_report_json="(see prior task outputs for full TradingReport)",
-        news_briefing_json="(see prior task outputs for full NewsBriefing)",
-        **nccpl_counts,
-    )
-
-    # ─── 3. Build agents ─────────────────────────────────────────
-    agent_defs = _load_yaml("agents.yaml")
-    news_analyst_agent     = _build_agent(agent_defs["news_analyst"],     gpt_mini())
-    scout_agent            = _build_agent(agent_defs["sector_tech_scout"], gpt_mini())
-    picker_agent           = _build_agent(
-        agent_defs["stock_picker"], gpt_4o(),
-        tools=[get_stock_signals, get_insider_history],
-    )
-    writer_agent           = _build_agent(agent_defs["content_writer"],   gpt_mini())
-
-    # ─── 4. Build tasks (with structured handoff via context=) ───
-    t_news = Task(
-        description=news_prompt,
-        expected_output="A valid NewsBriefing JSON object with deduplicated top_stories, each containing a 5-step reasoning_chain.",
-        agent=news_analyst_agent,
-        output_pydantic=NewsBriefing,
-    )
-
-    t_scout = Task(
-        description=scout_prompt,
-        expected_output="A valid ScoutShortlist JSON with sector_ranking, bullish_shortlist, bearish_shortlist, scout_note.",
-        agent=scout_agent,
-        context=[t_news],
-        output_pydantic=ScoutShortlist,
-    )
-
-    t_picker = Task(
-        description=picker_prompt,
-        expected_output="A valid TradingReport JSON with exactly 10+10 picks in each portfolio. Each BUY pick has a 6-step reasoning_chain.",
-        agent=picker_agent,
-        context=[t_news, t_scout],
-        output_pydantic=TradingReport,
-    )
-
-    t_writer = Task(
-        description=content_prompt,
-        expected_output="A valid ContentBundle JSON with facebook, free_whatsapp, paid_whatsapp, and comprehensive fields populated.",
-        agent=writer_agent,
-        context=[t_news, t_picker],
-        output_pydantic=ContentBundle,
-    )
-
-    crew = Crew(
-        agents=[news_analyst_agent, scout_agent, picker_agent, writer_agent],
-        tasks=[t_news, t_scout, t_picker, t_writer],
-        process=Process.sequential,
-        verbose=False,
-    )
-
-    logger.info("PSX crew kickoff — 4 agents, sequential")
-    crew_output = crew.kickoff()
-
-    # ─── 5. Extract validated outputs ────────────────────────────
-    news_briefing: NewsBriefing = t_news.output.pydantic
-    scout_out:     ScoutShortlist = t_scout.output.pydantic
-    trading_report: TradingReport = t_picker.output.pydantic
-    content_bundle: ContentBundle = t_writer.output.pydantic
-
-    # ─── 6. Assemble the legacy on-disk shape ───────────────────
-    token_usage = getattr(crew_output, "token_usage", None)
-    total_tokens = 0
-    if token_usage is not None:
-        # CrewAI 1.x exposes UsageMetrics with total_tokens
-        total_tokens = getattr(token_usage, "total_tokens", 0) or 0
-
-    news_dict   = news_briefing.model_dump()
-    report_dict = trading_report.model_dump()
-    report_dict["report_date"]   = today
-    report_dict["generated_at"]  = datetime.now().isoformat()
-    report_dict["tokens_used"]   = total_tokens
-    report_dict["agent_pipeline"] = "crewai"
-
-    if save_history:
-        try:
-            learning.save_to_history(report_dict)
-        except Exception as e:
-            logger.warning("Failed to save trading history: %s", e)
-
-    # ─── Dual-write to Postgres ──────────────────────────────────
-    db_meta = {}
-    if _DB_ENABLED:
-        # Outcomes for any prior session's picks (idempotent).
-        safe(update_pick_outcomes, psx_data)
-
-        run_id = safe(save_pipeline_run, "crewai", total_tokens, "ok")
-        if run_id is not None:
-            briefing_id = safe(save_news_briefing, run_id, news_dict)
-            report_id   = safe(save_trading_report_with_picks, run_id, report_dict)
-            db_meta = {
-                "pipeline_run_id":   str(run_id),
-                "news_briefing_id":  str(briefing_id) if briefing_id else None,
-                "trading_report_id": str(report_id)   if report_id   else None,
-            }
-            logger.info("DB write OK: pipeline_run %s, briefing %s, report %s",
-                        run_id, briefing_id, report_id)
-
-    return {
-        "news_briefing":  news_dict,
-        "trading_report": report_dict,
-        "content_bundle": content_bundle.model_dump(),
-        "tokens_used":    total_tokens,
-        "_scout_summary": {
-            "bullish_n": len(scout_out.bullish_shortlist),
-            "bearish_n": len(scout_out.bearish_shortlist),
-            "top_sectors": [r.sector for r in scout_out.sector_ranking[:5]],
-        },
-        "_db":            db_meta,
-    }
+        return {
+            "news_briefing":  news_dict,
+            "trading_report": report_dict,
+            "content_bundle": content_bundle.model_dump(),
+            "tokens_used":    total_tokens,
+            "_triage_summary": {
+                "bullish_n": len(survivors["bullish"]),
+                "bearish_n": len(survivors["bearish"]),
+                "top_sectors": [r["sector"] for r in psx._sector_rank[:5]],
+            },
+            "_db":            db_meta,
+        }
+    finally:
+        clear_signals_cache()
 
 
 # ─── CLI ─────────────────────────────────────────────────────────

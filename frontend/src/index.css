@@ -3,23 +3,36 @@
 @tailwind utilities;
 
 /* ════════════════════════════════════════════════════════════════
-   EDITORIAL BRUTALISM — design system for PSX Trading Desk
-   Fonts: Fraunces (display) · Instrument Sans (UI) · JetBrains Mono (data)
+   PSX TRADING DESK — light fintech design system
+   Fonts: Instrument Sans (UI) · JetBrains Mono (data) · Fraunces (titles)
+   Tokens are semantic roles — components never reference raw hex.
    ════════════════════════════════════════════════════════════════ */
 
 :root {
-  --ink:    #0B0A08;
-  --ash:    #1A1916;
-  --smoke:  #2A2825;
-  --mute:   #6B6960;
-  --ghost:  #A8A398;
-  --bone:   #E8E2D3;
-  --paper:  #F5F0E1;
-  --ivory:  #F8F4E8;
-  --vine:   #0E5A3A;
-  --leaf:   #2E8B57;
-  --rust:   #B8412C;
-  --ember:  #D97706;
+  /* ── Semantic tokens (the real system) ─────────────── */
+  --bg-base:       #F4F6FA;
+  --bg-surface:    #FFFFFF;
+  --bg-raised:     #EEF2F7;
+  --bg-inset:      #F1F4F9;
+  --border-subtle: #E3E8EF;
+  --border-strong: #C7D0DC;
+  --text-primary:  #0F1B2D;
+  --text-secondary:#46566B;
+  --text-muted:    #8A99AC;
+  --accent:        #059669;
+  --accent-strong: #047857;
+  --accent-tint:   #D6F5E6;
+  --up:            #16A34A;
+  --up-tint:       #DCFCE7;
+  --down:          #DC2626;
+  --down-tint:     #FEE2E2;
+  --warn:          #D97706;
+  --warn-tint:     #FEF3C7;
+  --info:          #2563EB;
+  --info-tint:     #DBEAFE;
+  --violet:        #7C3AED;
+  --violet-tint:   #EDE9FE;
+  --danger:        #DC2626;
 }
 
 @layer base {
@@ -27,11 +40,11 @@
     font-feature-settings: "ss01", "cv11";
   }
   html {
-    background: var(--ink);
+    background: var(--bg-base);
   }
   body {
-    background: var(--ink);
-    color: var(--ivory);
+    background: var(--bg-base);
+    color: var(--text-primary);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
@@ -41,18 +54,16 @@
   .font-mono, code, pre {
     font-variant-numeric: tabular-nums slashed-zero;
   }
-  /* The Fraunces variable axes — pull dramatic optical-size + grade. */
+  /* Fraunces — demoted to page titles & logo, regular optical drama only. */
   .font-display {
-    font-variation-settings: "opsz" 144, "SOFT" 50, "WONK" 0;
-    font-feature-settings: "ss01";
-    letter-spacing: -0.04em;
+    letter-spacing: -0.02em;
   }
 
-  /* Scrollbar — barely-there, monochrome. */
+  /* Scrollbar — light, rounded. */
   ::-webkit-scrollbar       { width: 6px; height: 6px; }
-  ::-webkit-scrollbar-track { background: var(--ink); }
-  ::-webkit-scrollbar-thumb { background: var(--smoke); border-radius: 0; }
-  ::-webkit-scrollbar-thumb:hover { background: var(--mute); }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-muted); }
 
   /* Native form bits — strip the chrome. */
   input, button, select, textarea {
@@ -63,87 +74,92 @@
     border: none;
     cursor: pointer;
   }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
 @layer components {
-  /* ── MASTHEAD: newspaper-style banner ─────────────────────────── */
+  /* ── MASTHEAD — shrunk: sidebar logo + login screen only ──────── */
   .masthead {
     font-family: "Fraunces", ui-serif, Georgia, serif;
-    font-weight: 900;
-    color: var(--ivory);
-    font-size: clamp(2rem, 4vw, 3.2rem);
-    line-height: 0.9;
-    letter-spacing: -0.045em;
-    font-variation-settings: "opsz" 144, "SOFT" 30;
+    font-weight: 600;
+    color: var(--text-primary);
+    letter-spacing: -0.02em;
   }
 
-  .editorial-rule {
-    border-top: 1px solid var(--smoke);
-  }
-  .editorial-rule-thick {
-    border-top: 2px solid var(--ivory);
-  }
-  .editorial-rule-double {
-    border-top: 1px solid var(--smoke);
-    border-bottom: 1px solid var(--smoke);
-    padding-block: 0.5rem;
-  }
-
-  /* ── LABELS: tracked-out small caps — the editorial signature ─ */
+  /* ── LABELS: tracked-out small caps ───────────────────────────── */
   .eyebrow {
     font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
     text-transform: uppercase;
-    color: var(--mute);
+    color: var(--text-muted);
     font-size: 10px;
     letter-spacing: 0.18em;
     font-weight: 600;
   }
-  .eyebrow-ivory { @apply eyebrow; color: var(--ivory); }
-  .eyebrow-vine  { @apply eyebrow; color: var(--vine);  }
+  .eyebrow-accent { @apply eyebrow; color: var(--accent); }
 
   /* ── DISPLAY NUMBER: huge serif for hero numbers ─────────────── */
   .hero-num {
     font-family: "Fraunces", ui-serif, Georgia, serif;
     font-weight: 700;
-    color: var(--ivory);
+    color: var(--text-primary);
     font-size: clamp(3rem, 7vw, 6rem);
     line-height: 0.85;
     letter-spacing: -0.06em;
     font-variant-numeric: tabular-nums;
-    font-variation-settings: "opsz" 144, "SOFT" 0;
   }
-  .hero-num-up   { color: var(--leaf); }
-  .hero-num-down { color: var(--rust); }
+  .hero-num-up   { color: var(--up);   text-decoration: underline; text-decoration-color: var(--up-tint); text-decoration-thickness: 6px; text-underline-offset: 8px; }
+  .hero-num-down { color: var(--down); text-decoration: underline; text-decoration-color: var(--down-tint); text-decoration-thickness: 6px; text-underline-offset: 8px; }
 
   /* ── DATA TYPOGRAPHY ────────────────────────────────────────── */
   .ticker {
     font-family: "JetBrains Mono", ui-monospace, monospace;
     font-weight: 600;
-    color: var(--ivory);
+    color: var(--text-primary);
     text-transform: uppercase;
     letter-spacing: 0.04em;
   }
-  .price-up   { color: var(--leaf); }
-  .price-down { color: var(--rust); }
+  .price-up   { color: var(--up); }
+  .price-down { color: var(--down); }
   .num        { font-variant-numeric: tabular-nums; }
 
-  /* ── CARDS: no rounded pills. Sharp edges, hairline borders ─── */
-  .panel {
-    background: var(--ash);
-    border: 1px solid var(--smoke);
+  /* ── DELTA PILLS — the dominant color note of the app ────────── */
+  .delta {
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 0.15rem 0.6rem;
+    border-radius: 9999px;
+    white-space: nowrap;
   }
-  .panel-paper {
-    background: var(--paper);
-    color: var(--ink);
+  .delta-up   { color: var(--up);            background: var(--up-tint); }
+  .delta-down { color: var(--down);          background: var(--down-tint); }
+  .delta-flat { color: var(--text-secondary); background: var(--bg-raised); }
+
+  /* ── CARDS — white surfaces, hairline borders, soft shadow ───── */
+  .panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    box-shadow: 0 1px 2px rgba(15, 27, 45, 0.06);
   }
   .panel-bare {
     background: transparent;
-    border-top: 1px solid var(--smoke);
+    border-top: 1px solid var(--border-subtle);
   }
+  /* Domain identity: 3px colored top border (market/news/AI) */
+  .panel-accent { border-top: 3px solid var(--accent); }
+  .panel-info   { border-top: 3px solid var(--info); }
+  .panel-violet { border-top: 3px solid var(--violet); }
 
-  /* ── BUTTONS — hard rectangles, crisp borders, decisive states ── */
-  /* Base = a secondary OUTLINE button. Modifiers below fill it in.
-     Used as `btn` (outline) · `btn btn-primary` · `btn btn-vine` · `btn btn-danger`. */
+  /* ── BUTTONS ──────────────────────────────────────────────────── */
+  /* Base = secondary OUTLINE button on white. */
   .btn {
     display: inline-flex;
     align-items: center;
@@ -158,66 +174,51 @@
     line-height: 1;
     white-space: nowrap;
     user-select: none;
-    border: 1px solid var(--smoke);
-    border-radius: 0;                 /* brutalist — no pills */
-    color: var(--ivory);
-    background: transparent;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    color: var(--text-primary);
+    background: var(--bg-surface);
     transition: background 140ms ease, color 140ms ease,
                 border-color 140ms ease, transform 90ms ease, box-shadow 140ms ease;
   }
-  .btn:hover    { border-color: var(--ivory); background: rgba(248, 244, 232, 0.05); }
+  .btn:hover    { background: var(--bg-raised); }
   .btn:active   { transform: translateY(1px); }
-  .btn:focus-visible { outline: 2px solid var(--ivory); outline-offset: 2px; }
+  .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .btn:disabled, .btn[disabled] {
     opacity: 0.4;
     cursor: not-allowed;
     transform: none;
     box-shadow: none;
   }
-  .btn:disabled:hover { background: transparent; border-color: var(--smoke); }
+  .btn:disabled:hover { background: var(--bg-surface); border-color: var(--border-strong); }
 
-  /* PRIMARY — solid ivory, the page's main action. */
+  /* PRIMARY — solid accent, white text. */
   .btn-primary {
-    background: var(--ivory);
-    color: var(--ink);
-    border-color: var(--ivory);
+    background: var(--accent);
+    color: #FFFFFF;
+    border-color: var(--accent);
+    box-shadow: 0 1px 2px rgba(5, 150, 105, 0.3);
   }
   .btn-primary:hover {
-    background: #ffffff;
-    border-color: #ffffff;
-    transform: translateY(-1px);
-    box-shadow: 0 2px 0 0 var(--smoke);
+    background: var(--accent-strong);
+    border-color: var(--accent-strong);
   }
-  .btn-primary:active { transform: translateY(0); box-shadow: none; }
+  .btn-primary:active { transform: translateY(1px); box-shadow: none; }
 
-  /* VINE — the brand-green confirm/go action. */
-  .btn-vine {
-    background: var(--vine);
-    color: var(--ivory);
-    border-color: var(--vine);
-  }
-  .btn-vine:hover {
-    background: var(--leaf);
-    border-color: var(--leaf);
-    transform: translateY(-1px);
-    box-shadow: 0 2px 0 0 rgba(14, 90, 58, 0.5);
-  }
-  .btn-vine:active { transform: translateY(0); box-shadow: none; }
-
-  /* DANGER — destructive (cancel, revoke). Outline → fills rust on hover. */
+  /* DANGER — destructive. Outline → fills on hover. */
   .btn-danger {
-    background: transparent;
-    color: var(--rust);
-    border-color: var(--rust);
+    background: var(--bg-surface);
+    color: var(--danger);
+    border-color: var(--danger);
   }
-  .btn-danger:hover { background: var(--rust); color: var(--ivory); border-color: var(--rust); }
+  .btn-danger:hover { background: var(--danger); color: #FFFFFF; border-color: var(--danger); }
 
-  /* GHOST — understated inline text action, no box. Use standalone. */
+  /* GHOST — understated inline text action, no box. */
   .btn-ghost {
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    color: var(--ghost);
+    color: var(--text-secondary);
     background: transparent;
     border: 0;
     border-bottom: 1px solid transparent;
@@ -230,26 +231,27 @@
     line-height: 1.2;
     transition: color 140ms ease, border-color 140ms ease;
   }
-  .btn-ghost:hover { color: var(--ivory); border-bottom-color: var(--ivory); }
-  .btn-ghost:focus-visible { outline: 2px solid var(--ivory); outline-offset: 3px; }
+  .btn-ghost:hover { color: var(--text-primary); border-bottom-color: var(--accent); }
+  .btn-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .btn-ghost:disabled, .btn-ghost[disabled] { opacity: 0.4; cursor: not-allowed; }
 
-  /* ── INPUT — bottom-rule only, like a paper form ─────────────── */
+  /* ── INPUT — boxed, light ─────────────────────────────────────── */
   .field {
     width: 100%;
-    background: transparent;
-    color: var(--ivory);
+    background: var(--bg-surface);
+    color: var(--text-primary);
     font-family: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
-    border: 0;
-    border-bottom: 1px solid var(--smoke);
-    padding: 0.6rem 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    padding: 0.6rem 0.75rem;
     outline: none;
-    transition: border-color 160ms;
+    transition: border-color 160ms, box-shadow 160ms;
   }
   .field:focus {
-    border-bottom-color: var(--ivory);
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-tint);
   }
-  .field::placeholder { color: var(--mute); }
+  .field::placeholder { color: var(--text-muted); }
 
   .field-label {
     @apply eyebrow;
@@ -257,38 +259,54 @@
     margin-bottom: 0.4rem;
   }
 
-  /* ── BIAS BADGES — flat, monochrome with a coloured rule ─────── */
+  /* ── BIAS BADGES — tinted pills ───────────────────────────────── */
   .bias {
     font-family: "JetBrains Mono", ui-monospace, monospace;
     text-transform: uppercase;
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.4rem;
     font-size: 11px;
-    letter-spacing: 0.16em;
-    padding: 0.3rem 0;
+    letter-spacing: 0.12em;
+    font-weight: 600;
+    padding: 0.25rem 0.7rem;
+    border-radius: 9999px;
   }
-  .bias::before {
-    content: '';
-    width: 28px;
-    height: 2px;
-    background: currentColor;
-    display: inline-block;
-  }
-  .bias-bull    { color: var(--leaf); }
-  .bias-bear    { color: var(--rust); }
-  .bias-neutral { color: var(--ghost); }
-  .bias-caution { color: var(--ember); }
+  .bias-bull    { color: var(--up);             background: var(--up-tint); }
+  .bias-bear    { color: var(--down);           background: var(--down-tint); }
+  .bias-neutral { color: var(--text-secondary); background: var(--bg-raised); }
+  .bias-caution { color: var(--warn);           background: var(--warn-tint); }
 
   /* ── DOT / STATUS ────────────────────────────────────────────── */
   .dot {
     width: 8px;
     height: 8px;
-    border-radius: 0;        /* square — brutalist */
+    border-radius: 9999px;
     display: inline-block;
   }
-  .dot-on  { background: var(--leaf); }
-  .dot-off { background: var(--rust); }
+  .dot-on  { background: var(--up); }
+  .dot-off { background: var(--down); }
+  .dot-pulse { animation: dot-pulse 1.6s ease-in-out infinite; }
+
+  /* ── STATUS CHIPS ────────────────────────────────────────────── */
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    padding: 0.25rem 0.65rem;
+    border-radius: 9999px;
+  }
+  .chip-up     { color: var(--up);             background: var(--up-tint); }
+  .chip-warn   { color: var(--warn);           background: var(--warn-tint); }
+  .chip-down   { color: var(--down);           background: var(--down-tint); }
+  .chip-info   { color: var(--info);           background: var(--info-tint); }
+  .chip-violet { color: var(--violet);         background: var(--violet-tint); }
+  .chip-muted  { color: var(--text-secondary); background: var(--bg-raised); }
 
   /* ── DATA TABLE ──────────────────────────────────────────────── */
   .data-table {
@@ -301,32 +319,20 @@
     @apply eyebrow;
     text-align: left;
     padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid var(--ivory);
-    background: transparent;
+    border-bottom: 1px solid var(--border-strong);
+    background: var(--bg-inset);
   }
   .data-table td {
     padding: 0.55rem 0.75rem;
-    border-bottom: 1px solid var(--smoke);
-    color: var(--ivory);
+    border-bottom: 1px solid var(--border-subtle);
+    color: var(--text-primary);
     font-variant-numeric: tabular-nums;
   }
-  .data-table tr:hover td { background: rgba(245, 240, 225, 0.03); }
-
-  /* ── NOISE OVERLAY — the atmosphere ──────────────────────────── */
-  .noise::after {
-    content: '';
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 9999;
-    opacity: 0.025;
-    mix-blend-mode: overlay;
-    background-image: url("data:image/svg+xml;utf8,<svg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3'/></filter><rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
-  }
+  .data-table tr:hover td { background: var(--bg-raised); }
 }
 
 /* ══════════════════════════════════════════════════════════════
-   PAGE-LOAD CHOREOGRAPHY — one well-orchestrated moment.
+   PAGE-LOAD CHOREOGRAPHY
    ══════════════════════════════════════════════════════════════ */
 
 @keyframes editorial-rise {
@@ -337,15 +343,13 @@
   from { transform: scaleX(0); }
   to   { transform: scaleX(1); }
 }
-@keyframes ink-press {
-  0%   { opacity: 0; letter-spacing: 0.4em; filter: blur(6px); }
-  60%  { opacity: 1; filter: blur(0); }
-  100% { letter-spacing: -0.04em; }
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.35; }
 }
 
 .anim-rise   { animation: editorial-rise 600ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 .anim-rule   { animation: hairline-draw  700ms cubic-bezier(0.65, 0, 0.35, 1) both; transform-origin: left; }
-.anim-press  { animation: ink-press      900ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .delay-1     { animation-delay: 80ms; }
 .delay-2     { animation-delay: 160ms; }
 .delay-3     { animation-delay: 240ms; }

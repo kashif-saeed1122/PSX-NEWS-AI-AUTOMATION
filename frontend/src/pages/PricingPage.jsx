@@ -73,22 +73,22 @@ export default function PricingPage() {
   return (
     <div className="max-w-[1400px] mx-auto pb-12">
       {/* Headline */}
-      <header className="editorial-rule-double pb-3 anim-rise">
+      <header className="border-b border-line pb-4 anim-rise">
         <div className="flex items-baseline justify-between mb-3">
-          <div className="eyebrow-ivory">SUBSCRIPTION DESK</div>
+          <div className="eyebrow text-primary">SUBSCRIPTION DESK</div>
           <div className="eyebrow">{myEmail || 'guest'}</div>
         </div>
-        <h1 className="masthead">
-          One brief.<span className="italic font-light text-mute"> Three desks.</span>
+        <h1 className="masthead text-3xl lg:text-4xl">
+          One brief.<span className="italic font-light text-secondary"> Three desks.</span>
         </h1>
-        <p className="text-ghost text-sm mt-3 max-w-xl">
+        <p className="text-secondary text-sm mt-3 max-w-xl">
           Pay only when the picks pay for themselves. Manual JazzCash, EasyPaisa,
           or bank transfer — we confirm within hours.
         </p>
       </header>
 
       {error && (
-        <p className="font-mono text-xs uppercase tracking-wider mt-4" style={{ color: 'var(--rust)' }}>
+        <p className="font-mono text-xs uppercase tracking-wider mt-4 text-danger">
           › {error}
         </p>
       )}
@@ -101,7 +101,7 @@ export default function PricingPage() {
               <div className="eyebrow mb-1">YOUR PLAN</div>
               <div className="flex items-baseline gap-3">
                 <span className="font-display font-bold text-3xl tracking-tight uppercase">{myTier}</span>
-                <span className="font-mono text-mute text-sm">
+                <span className="font-mono text-muted text-sm">
                   active until {new Date(meSub.subscription.expires_at).toLocaleDateString('en-GB', {day:'2-digit', month:'short', year:'numeric'})}
                 </span>
               </div>
@@ -111,28 +111,23 @@ export default function PricingPage() {
       )}
 
       {/* Tier ladder — 3 columns desktop */}
-      <section className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-0 border border-smoke anim-rise delay-2">
-        {tiers.map((t, i) => {
+      <section className="mt-10 grid grid-cols-1 lg:grid-cols-3 gap-0 panel overflow-hidden anim-rise delay-2">
+        {tiers.map(t => {
           const isMine = tierRank[t.id] === tierRank[myTier]
           const isLower = tierRank[t.id] < tierRank[myTier]
           const isPaid  = t.price_pkr > 0
           return (
             <article
               key={t.id}
-              className="p-6 lg:p-8 border-r border-smoke last:border-r-0 flex flex-col"
-              style={{
-                background: t.id === 'pro' ? 'var(--ash)' : 'transparent',
-                borderTop:  isMine ? '3px solid var(--ivory)' : '3px solid transparent',
-              }}
+              className={`p-6 lg:p-8 border-r border-line last:border-r-0 flex flex-col ${
+                t.id === 'pro' ? 'bg-accent-tint' : 'bg-surface'
+              } ${isMine ? 'border-t-[3px] border-t-accent' : 'border-t-[3px] border-t-transparent'}`}
             >
-              {/* Editorial header */}
+              {/* Header */}
               <div className="flex items-baseline justify-between mb-4">
-                <div className="flex items-baseline gap-2">
-                  <span className="font-mono text-mute text-xs">§{String(i + 1).padStart(2, '0')}</span>
-                  <span className="font-display font-bold text-2xl tracking-tight uppercase">{t.name}</span>
-                </div>
+                <span className="font-display font-bold text-2xl tracking-tight uppercase">{t.name}</span>
                 {isMine && (
-                  <span className="font-mono text-[10px] uppercase tracking-wider text-vine">CURRENT</span>
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-accent-strong bg-surface px-2 py-0.5 rounded-full">CURRENT</span>
                 )}
               </div>
 
@@ -142,21 +137,21 @@ export default function PricingPage() {
                   <div className="font-display font-bold text-4xl tracking-tight">Free</div>
                 ) : (
                   <div className="flex items-baseline gap-1">
-                    <span className="font-mono text-mute text-sm">Rs</span>
+                    <span className="font-mono text-muted text-sm">Rs</span>
                     <span className="font-display font-bold text-5xl tracking-tight num">
                       {t.price_pkr.toLocaleString()}
                     </span>
-                    <span className="font-mono text-mute text-sm">/mo</span>
+                    <span className="font-mono text-muted text-sm">/mo</span>
                   </div>
                 )}
-                <div className="text-mute text-sm italic mt-2">{t.tagline}</div>
+                <div className="text-muted text-sm italic mt-2">{t.tagline}</div>
               </div>
 
               {/* Features */}
               <ul className="space-y-2 mt-4 mb-6 flex-1">
                 {t.features.map((f, j) => (
-                  <li key={j} className="flex items-baseline gap-2 text-sm text-ivory">
-                    <span style={{ color: 'var(--vine)' }}>—</span>
+                  <li key={j} className="flex items-baseline gap-2 text-sm text-primary">
+                    <span className="text-accent">—</span>
                     <span>{f}</span>
                   </li>
                 ))}
@@ -164,9 +159,9 @@ export default function PricingPage() {
 
               {/* CTA */}
               <div>
-                {isMine && <button className="btn w-full justify-center" style={{ background: 'var(--smoke)', color: 'var(--ghost)', cursor: 'default' }}>Your plan</button>}
+                {isMine && <button className="btn w-full justify-center cursor-default bg-raised text-secondary border-line">Your plan</button>}
                 {!isMine && isLower && (
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-mute">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
                     You're already on a higher tier.
                   </div>
                 )}
@@ -176,7 +171,7 @@ export default function PricingPage() {
                   </button>
                 )}
                 {!isMine && !isLower && !isPaid && (
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-mute">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
                     Default tier on signup.
                   </div>
                 )}
@@ -190,7 +185,7 @@ export default function PricingPage() {
       {subTier && !invoice && (
         <section className="mt-8 panel p-6 anim-rise">
           <div className="flex items-baseline justify-between mb-4">
-            <div className="eyebrow-ivory">CHECKOUT · {subTier.toUpperCase()}</div>
+            <div className="eyebrow text-primary">CHECKOUT · {subTier.toUpperCase()}</div>
             <button onClick={() => { setSubTier(null); setInvoice(null) }} className="btn-ghost text-xs">Cancel</button>
           </div>
 
@@ -203,10 +198,9 @@ export default function PricingPage() {
                   <button
                     key={m}
                     onClick={() => setSubMethod(m)}
-                    className="w-full text-left font-mono text-sm uppercase tracking-wider pb-1 transition-colors"
-                    style={subMethod === m
-                      ? { color: 'var(--ivory)', borderBottom: '2px solid currentColor' }
-                      : { color: 'var(--mute)',  borderBottom: '2px solid transparent' }}
+                    className={`w-full text-left font-mono text-sm uppercase tracking-wider pb-1 transition-colors border-b-2 ${
+                      subMethod === m ? 'text-primary border-accent' : 'text-muted border-transparent'
+                    }`}
                   >
                     {subMethod === m ? '●' : '○'} &nbsp; {METHOD_LABEL[m]}
                   </button>
@@ -222,10 +216,9 @@ export default function PricingPage() {
                   <button
                     key={n}
                     onClick={() => setSubMonths(n)}
-                    className="font-mono text-xs uppercase tracking-wider pb-1 transition-colors"
-                    style={subMonths === n
-                      ? { color: 'var(--ivory)', borderBottom: '2px solid currentColor' }
-                      : { color: 'var(--mute)',  borderBottom: '2px solid transparent' }}
+                    className={`font-mono text-xs uppercase tracking-wider pb-1 transition-colors border-b-2 ${
+                      subMonths === n ? 'text-primary border-accent' : 'text-muted border-transparent'
+                    }`}
                   >
                     {n} {n === 1 ? 'month' : 'months'}
                   </button>
@@ -241,10 +234,10 @@ export default function PricingPage() {
 
             {/* CTA */}
             <div className="flex flex-col justify-end">
-              <button onClick={initiate} disabled={busy} className="btn btn-vine w-full justify-center">
+              <button onClick={initiate} disabled={busy} className="btn btn-primary w-full justify-center">
                 {busy ? 'Generating invoice…' : 'Generate payment instructions →'}
               </button>
-              <div className="font-mono text-[10px] uppercase tracking-wider text-mute mt-3">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-muted mt-3">
                 No card. Pay manually. Admin confirms within hours.
               </div>
             </div>
@@ -254,10 +247,10 @@ export default function PricingPage() {
 
       {/* Payment instructions — the killer view */}
       {invoice && (
-        <section className="mt-8 panel p-6 anim-rise" style={{ background: 'var(--ash)' }}>
+        <section className="mt-8 panel panel-accent p-6 anim-rise">
           <div className="flex items-baseline justify-between mb-4">
-            <div className="eyebrow-vine">INVOICE · PENDING</div>
-            <div className="font-mono text-[10px] uppercase tracking-wider text-mute">{invoice.txn_ref}</div>
+            <div className="eyebrow-accent">INVOICE · PENDING</div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted">{invoice.txn_ref}</div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-6 items-baseline">
@@ -266,39 +259,39 @@ export default function PricingPage() {
                 Send Rs {invoice.amount_pkr.toLocaleString()} via {METHOD_LABEL[invoice.method]} to:
               </h2>
 
-              <div className="border-l-2 border-ivory pl-4 my-4 space-y-2">
+              <div className="border-l-2 border-accent pl-4 my-4 space-y-2">
                 {invoice.method === 'jazzcash' && (
                   <div>
                     <div className="eyebrow mb-1">JAZZCASH NUMBER</div>
-                    <div className="font-mono text-2xl text-ivory num">{invoice.wallet.jazzcash || '(admin not configured)'}</div>
+                    <div className="font-mono text-2xl text-primary num">{invoice.wallet.jazzcash || '(admin not configured)'}</div>
                   </div>
                 )}
                 {invoice.method === 'easypaisa' && (
                   <div>
                     <div className="eyebrow mb-1">EASYPAISA NUMBER</div>
-                    <div className="font-mono text-2xl text-ivory num">{invoice.wallet.easypaisa || '(admin not configured)'}</div>
+                    <div className="font-mono text-2xl text-primary num">{invoice.wallet.easypaisa || '(admin not configured)'}</div>
                   </div>
                 )}
                 {invoice.method === 'bank' && (
                   <div>
                     <div className="eyebrow mb-1">BANK ACCOUNT</div>
-                    <div className="font-sans text-base text-ivory">{invoice.wallet.bank || '(admin not configured)'}</div>
+                    <div className="font-sans text-base text-primary">{invoice.wallet.bank || '(admin not configured)'}</div>
                   </div>
                 )}
               </div>
 
               <div className="my-4">
                 <div className="eyebrow mb-1">REFERENCE TO INCLUDE</div>
-                <div className="font-mono text-base text-ivory bg-ink px-3 py-2 inline-block border border-smoke">
+                <div className="font-mono text-base text-primary bg-inset px-3 py-2 inline-block border border-line rounded-lg">
                   {invoice.txn_ref}
                 </div>
               </div>
 
-              <ol className="space-y-2 text-sm text-ghost mt-6">
-                <li className="flex items-baseline gap-3"><span className="font-mono text-mute">01</span><span>Open your {METHOD_LABEL[invoice.method]} app.</span></li>
-                <li className="flex items-baseline gap-3"><span className="font-mono text-mute">02</span><span>Send <span className="text-ivory">Rs {invoice.amount_pkr.toLocaleString()}</span> to the number / account above.</span></li>
-                <li className="flex items-baseline gap-3"><span className="font-mono text-mute">03</span><span>Paste the reference <span className="text-ivory font-mono">{invoice.txn_ref}</span> in the message field.</span></li>
-                <li className="flex items-baseline gap-3"><span className="font-mono text-mute">04</span><span>Our team confirms within hours and upgrades your tier automatically.</span></li>
+              <ol className="space-y-2 text-sm text-secondary mt-6">
+                <li className="flex items-baseline gap-3"><span className="font-mono text-muted">01</span><span>Open your {METHOD_LABEL[invoice.method]} app.</span></li>
+                <li className="flex items-baseline gap-3"><span className="font-mono text-muted">02</span><span>Send <span className="text-primary">Rs {invoice.amount_pkr.toLocaleString()}</span> to the number / account above.</span></li>
+                <li className="flex items-baseline gap-3"><span className="font-mono text-muted">03</span><span>Paste the reference <span className="text-primary font-mono">{invoice.txn_ref}</span> in the message field.</span></li>
+                <li className="flex items-baseline gap-3"><span className="font-mono text-muted">04</span><span>Our team confirms within hours and upgrades your tier automatically.</span></li>
               </ol>
             </div>
 
@@ -315,8 +308,8 @@ export default function PricingPage() {
       {/* Your payment history */}
       {myPayments.length > 0 && (
         <section className="mt-12 anim-rise">
-          <div className="editorial-rule-thick pb-3">
-            <span className="eyebrow-ivory">YOUR PAYMENTS</span>
+          <div className="border-b border-line-strong pb-3">
+            <span className="eyebrow text-primary">YOUR PAYMENTS</span>
           </div>
           <table className="data-table mt-3">
             <thead>
@@ -330,13 +323,17 @@ export default function PricingPage() {
                   <td className="ticker">{p.txn_ref}</td>
                   <td className="uppercase">{p.method}</td>
                   <td className="text-right">Rs {p.amount_pkr.toLocaleString()}</td>
-                  <td style={{ color: p.status === 'confirmed' ? 'var(--leaf)' : p.status === 'pending' ? 'var(--ember)' : 'var(--rust)' }}>
-                    {p.status}
+                  <td>
+                    <span className={`chip ${
+                      p.status === 'confirmed' ? 'chip-up' : p.status === 'pending' ? 'chip-warn' : 'chip-down'
+                    }`}>
+                      {p.status}
+                    </span>
                   </td>
-                  <td className="text-ghost">{p.paid_at ? new Date(p.paid_at).toLocaleString() : '—'}</td>
+                  <td className="text-secondary">{p.paid_at ? new Date(p.paid_at).toLocaleString() : '—'}</td>
                   <td className="text-right">
                     {p.status === 'pending' && (
-                      <button onClick={() => cancelMyPayment(p)} className="btn-ghost text-xs">
+                      <button onClick={() => cancelMyPayment(p)} className="btn-ghost text-xs text-danger">
                         Cancel
                       </button>
                     )}

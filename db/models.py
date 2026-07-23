@@ -344,6 +344,9 @@ class User(Base):
     name:          Mapped[Optional[str]] = mapped_column(String(128))
     tier:          Mapped[str]       = mapped_column(String(16), default="free")  # free | basic | pro
     is_admin:      Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
+    # Grants access to the admin-only "best stocks to invest" screener. Admins
+    # always have access; this flag lets an admin extend it to specific users.
+    can_view_best_picks: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # Per-user LLM override — NULL means "use the global default" (app_settings).
     llm_provider:  Mapped[Optional[str]] = mapped_column(String(16))   # openai | anthropic
     llm_model:     Mapped[Optional[str]] = mapped_column(String(64))
@@ -379,12 +382,15 @@ class AppSetting(Base):
 
 
 class UsageCounter(Base):
-    """Per-user, per-month AI usage tally for rate limiting. One row per
-    (user, period, kind). period = 'YYYY-MM'; kind = 'deep' | 'selected'."""
+    """Per-user AI/run usage tally for rate limiting. One row per
+    (user, period, kind).
+      • Monthly buckets: period = 'YYYY-MM'; kind = 'deep' | 'selected'.
+      • Daily buckets:   period = 'YYYY-MM-DD'; kind = 'full_run' | 'data_fetch'.
+    period is String(10) so it holds either form."""
     __tablename__ = "usage_counters"
 
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
-    period:  Mapped[str]       = mapped_column(String(7),  primary_key=True)
+    period:  Mapped[str]       = mapped_column(String(10), primary_key=True)
     kind:    Mapped[str]       = mapped_column(String(16), primary_key=True)
     count:   Mapped[int]       = mapped_column(Integer, default=0)
 
@@ -452,4 +458,47 @@ class UserPortfolio(Base):
     preferences:           Mapped[dict]      = mapped_column(JSONB, default=dict)
     updated_at:            Mapped[datetime]  = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+# ═══════════════════════════════════════════════════════════════════
+#   F.  SELECTED-STOCKS RUNS  +  PER-STOCK CONFIG
+# ═══════════════════════════════════════════════════════════════════
+
+
+class StockRunConfig(Base):
+    """Persistent per-user-per-stock evaluation preferences. Pre-fills the
+    config drawer when a user adds a stock to a selected-stocks run."""
+    __tablename__ = "stock_run_configs"
+
+    user_id:              Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    symbol:               Mapped[str]       = mapped_column(String(20), ForeignKey("stocks.symbol"), primary_key=True)
+    candle_months:        Mapped[int]       = mapped_column(SmallInteger, default=3,  server_default="3")   # 1 | 3 | 6 | 12
+    include_nccpl:        Mapped[bool]      = mapped_column(Boolean, default=True,  server_default="true")
+    include_sector_peers: Mapped[bool]      = mapped_column(Boolean, default=True,  server_default="true")
+    news_sources:         Mapped[list[str]] = mapped_column(ARRAY(String), default=list)  # empty = all sources
+    updated_at:           Mapped[datetime]  = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class SelectedRun(Base):
+    """One selected-stocks evaluation run (≤20 stocks). Holds the per-symbol
+    config snapshot, the per-stock verdicts, and the draft channel posts as
+    JSONB so nothing touches the published `posts` table until the user
+    explicitly publishes."""
+    __tablename__ = "selected_runs"
+
+    id:       Mapped[uuid.UUID]      = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id:  Mapped[uuid.UUID]      = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
+    run_at:   Mapped[datetime]       = mapped_column(DateTime(timezone=True), server_default=func.now())
+    symbols:  Mapped[list[str]]      = mapped_column(ARRAY(String), default=list)
+    config:   Mapped[dict]           = mapped_column(JSONB, default=dict)   # {SYMBOL: {candle_months, article_ids, include_nccpl, include_sector_peers}}
+    verdicts: Mapped[dict]           = mapped_column(JSONB, default=dict)   # {SYMBOL: {...prediction...} | {error}}
+    drafts:   Mapped[dict]           = mapped_column(JSONB, default=dict)   # {facebook, free_whatsapp, paid_whatsapp, comprehensive}
+    status:   Mapped[str]            = mapped_column(String(16), default="running")  # running | ok | error
+    error:    Mapped[Optional[str]]  = mapped_column(Text)
+
+    __table_args__ = (
+        Index("ix_selected_runs_user_run_desc", "user_id", run_at.desc()),
     )

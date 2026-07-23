@@ -28,152 +28,120 @@ export default function Signup({ onSignup, onSwitchToLogin }) {
     }
   }
 
-  const issue = new Date().toLocaleDateString('en-GB', {
-    day: '2-digit', month: 'long', year: 'numeric',
-  })
-
   return (
-    <div className="min-h-screen bg-ink text-ivory noise grid grid-cols-1 lg:grid-cols-[1.3fr_1fr]">
-      {/* ─── LEFT — Tier ladder as editorial ─────────────────── */}
-      <section className="relative px-8 lg:px-20 py-12 lg:py-16 flex flex-col justify-between border-b lg:border-b-0 lg:border-r border-smoke">
-        <header className="flex items-end justify-between editorial-rule-double anim-rise">
-          <div className="eyebrow-ivory">VOL · I &nbsp;/&nbsp; SIGN UP</div>
-          <div className="eyebrow">{issue}</div>
-        </header>
+    <div className="min-h-screen bg-base text-primary flex flex-col items-center justify-center px-4 py-12">
+      <div className="masthead text-2xl mb-2 anim-rise">
+        PSX <span className="italic font-light text-secondary">Trading Desk</span>
+      </div>
+      <p className="text-muted text-sm mb-8 anim-rise delay-1">
+        Start free. Upgrade when the picks pay for themselves.
+      </p>
 
-        <div className="py-8 lg:py-12 max-w-3xl">
-          <div className="eyebrow-vine mb-6 anim-rise delay-1">PSX TRADING DESK</div>
-          <h1 className="masthead anim-press">
-            Start free.
-            <span className="block mt-3 italic font-display font-light" style={{ color: 'var(--ghost)' }}>
-              Upgrade when the picks pay for themselves.
-            </span>
-          </h1>
+      <div className="w-full max-w-sm bg-surface border border-line rounded-xl shadow-[0_8px_24px_rgba(15,27,45,0.12)] p-8 anim-rise delay-2">
+        <div className="eyebrow-accent mb-2">CREATE ACCOUNT</div>
+        <h2 className="font-display font-semibold text-2xl tracking-tight mb-1">
+          Join the desk.
+        </h2>
+        <p className="text-muted text-sm mb-8">
+          Free tier, no card. Upgrade anytime.
+        </p>
 
-          <div className="mt-10 space-y-6 anim-rise delay-3">
-            {tiers.map((t, i) => (
-              <div key={t.id} className="editorial-rule pt-4">
-                <div className="flex items-baseline justify-between gap-4 mb-2">
-                  <div className="flex items-baseline gap-3">
-                    <span className="font-mono text-mute text-xs">§{String(i + 1).padStart(2, '0')}</span>
-                    <span className="font-display font-bold text-2xl tracking-tight uppercase">
-                      {t.name}
-                    </span>
-                  </div>
-                  <div className="font-mono text-lg num text-ivory">
-                    {t.price_pkr === 0
-                      ? 'Free'
-                      : <>Rs {t.price_pkr.toLocaleString()}<span className="text-mute text-sm">/mo</span></>}
-                  </div>
-                </div>
-                <div className="text-mute text-sm italic mb-2">{t.tagline}</div>
-                <ul className="space-y-1">
-                  {t.features.map((f, j) => (
-                    <li key={j} className="flex items-baseline gap-2 text-sm text-ghost">
-                      <span style={{ color: 'var(--vine)' }}>—</span>
-                      <span>{f}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ))}
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div>
+            <label className="field-label">Email</label>
+            <input
+              type="email"
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              className="field"
+              placeholder="you@desk.pk"
+              autoComplete="email"
+              autoFocus
+            />
           </div>
-        </div>
 
-        <footer className="anim-rise delay-4">
-          <div className="editorial-rule mb-3" />
-          <p className="font-mono text-[10px] uppercase tracking-wider text-mute">
+          <div>
+            <label className="field-label">Name (optional)</label>
+            <input
+              type="text"
+              value={name}
+              onChange={e => setName(e.target.value)}
+              className="field"
+              placeholder="As you'd like to be addressed"
+              autoComplete="name"
+            />
+          </div>
+
+          <div>
+            <label className="field-label">Phone (optional, for alerts)</label>
+            <input
+              type="tel"
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              className="field"
+              placeholder="03XX-XXXXXXX"
+              autoComplete="tel"
+            />
+          </div>
+
+          <div>
+            <label className="field-label">Password (min 8 chars)</label>
+            <input
+              type="password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              className="field"
+              placeholder="••••••••"
+              autoComplete="new-password"
+            />
+          </div>
+
+          {error && (
+            <div className="font-mono text-xs uppercase tracking-wider text-danger">
+              &gt; {error}
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading || !email || !password}
+            className="btn btn-primary w-full justify-center"
+          >
+            {loading ? 'Creating…' : 'Create account →'}
+          </button>
+        </form>
+
+        <div className="mt-6 flex items-baseline justify-between">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-muted">Already a member?</span>
+          <button onClick={onSwitchToLogin} className="btn-ghost text-xs text-accent">Sign in →</button>
+        </div>
+      </div>
+
+      {/* Tier ladder — compact, below the card */}
+      {tiers.length > 0 && (
+        <div className="w-full max-w-sm mt-6 space-y-3 anim-rise delay-3">
+          {tiers.map(t => (
+            <div key={t.id} className="bg-surface border border-line rounded-lg px-4 py-3 shadow-[0_1px_2px_rgba(15,27,45,0.06)]">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="font-semibold text-sm uppercase tracking-wide">{t.name}</span>
+                <span className="font-mono text-sm num">
+                  {t.price_pkr === 0
+                    ? 'Free'
+                    : <>Rs {t.price_pkr.toLocaleString()}<span className="text-muted text-xs">/mo</span></>}
+                </span>
+              </div>
+              <div className="text-muted text-xs mt-0.5">{t.tagline}</div>
+            </div>
+          ))}
+          <p className="font-mono text-[10px] uppercase tracking-wider text-muted text-center pt-1">
             7-day PRO trial available after signup. No card required.
           </p>
-        </footer>
-      </section>
-
-      {/* ─── RIGHT — Signup form ─────────────────────────────── */}
-      <section className="px-8 lg:px-14 py-12 lg:py-16 flex flex-col justify-center">
-        <div className="max-w-sm w-full mx-auto">
-          <div className="eyebrow-vine mb-3 anim-rise">CREATE ACCOUNT</div>
-          <h2 className="font-display font-bold text-3xl tracking-tight mb-1 anim-rise delay-1">
-            Join the desk.
-          </h2>
-          <p className="text-mute text-sm mb-10 anim-rise delay-2">
-            Free tier, no card. Upgrade anytime.
-          </p>
-
-          <form onSubmit={handleSubmit} className="space-y-7 anim-rise delay-3">
-            <div>
-              <label className="field-label">Email</label>
-              <input
-                type="email"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                className="field"
-                placeholder="you@desk.pk"
-                autoComplete="email"
-                autoFocus
-              />
-            </div>
-
-            <div>
-              <label className="field-label">Name (optional)</label>
-              <input
-                type="text"
-                value={name}
-                onChange={e => setName(e.target.value)}
-                className="field"
-                placeholder="As you'd like to be addressed"
-                autoComplete="name"
-              />
-            </div>
-
-            <div>
-              <label className="field-label">Phone (optional, for alerts)</label>
-              <input
-                type="tel"
-                value={phone}
-                onChange={e => setPhone(e.target.value)}
-                className="field"
-                placeholder="03XX-XXXXXXX"
-                autoComplete="tel"
-              />
-            </div>
-
-            <div>
-              <label className="field-label">Password (min 8 chars)</label>
-              <input
-                type="password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                className="field"
-                placeholder="••••••••"
-                autoComplete="new-password"
-              />
-            </div>
-
-            {error && (
-              <div className="font-mono text-xs uppercase tracking-wider" style={{ color: 'var(--rust)' }}>
-                &gt; {error}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading || !email || !password}
-              className="btn btn-primary w-full justify-center"
-            >
-              {loading ? 'Creating…' : 'Create account →'}
-            </button>
-          </form>
-
-          <div className="mt-8 anim-rise delay-4 flex items-baseline justify-between">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-mute">Already a member?</span>
-            <button onClick={onSwitchToLogin} className="btn-ghost text-xs">Sign in →</button>
-          </div>
-
-          <p className="font-mono text-[10px] uppercase tracking-wider text-mute mt-12 anim-rise delay-5">
-            By signing up you accept our terms. Not financial advice.
-          </p>
         </div>
-      </section>
+      )}
+
+      <p className="font-mono text-[10px] uppercase tracking-wider text-muted mt-8">
+        By signing up you accept our terms. Not financial advice.
+      </p>
     </div>
   )
 }

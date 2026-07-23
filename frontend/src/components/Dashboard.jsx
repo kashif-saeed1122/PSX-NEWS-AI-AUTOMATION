@@ -11,82 +11,38 @@ import PricingPage     from '../pages/PricingPage'
 import StockDeepDivePage from '../pages/StockDeepDivePage'
 import AdminPage       from '../pages/AdminPage'
 import FavoritesPage   from '../pages/FavoritesPage'
+import BestPicksPage   from '../pages/BestPicksPage'
+import Sidebar         from './Sidebar'
+import Topbar          from './Topbar'
 import { useFavorites } from '../favorites'
 
-function TierBadge({ me, onGoPricing }) {
-  const [busy, setBusy] = useState(false)
-  const tier = (me.tier || 'free').toLowerCase()
-
-  const colors = {
-    free:  { bg: 'transparent',     border: 'var(--smoke)',   text: 'var(--ghost)' },
-    basic: { bg: 'var(--vine)',     border: 'var(--vine)',    text: 'var(--ivory)' },
-    pro:   { bg: 'var(--ivory)',    border: 'var(--ivory)',   text: 'var(--ink)'   },
-  }[tier] || { bg: 'transparent', border: 'var(--smoke)', text: 'var(--ghost)' }
-
-  const expiresShort = me.subscription?.expires_at
-    ? new Date(me.subscription.expires_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
-    : null
-
-  async function startTrial() {
-    if (busy) return
-    setBusy(true)
-    try {
-      await api.startTrial()
-      const u = await api.me()
-      localStorage.setItem('psx_tier', u.tier || 'free')
-      window.location.reload()
-    } catch (e) {
-      alert(e.message || 'Could not start trial')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="flex items-center gap-3">
-      <button
-        onClick={onGoPricing}
-        className="font-mono text-[10px] uppercase tracking-wider px-2 py-1 transition-opacity hover:opacity-80"
-        style={{ background: colors.bg, border: `1px solid ${colors.border}`, color: colors.text }}
-        title="View plans & billing"
-      >
-        {tier}{expiresShort ? ` · ${expiresShort}` : ''}
-      </button>
-      {tier === 'free' && (
-        <button onClick={startTrial} disabled={busy} className="btn-ghost text-xs">
-          {busy ? '…' : 'Start 7-day trial →'}
-        </button>
-      )}
-      {tier !== 'pro' && (
-        <button onClick={onGoPricing} className="btn-ghost text-xs">Upgrade →</button>
-      )}
-    </div>
-  )
+const TITLES = {
+  live:      'Live Desk',
+  psx:       'PSX Universe',
+  deepdive:  'Deep Dive',
+  favorites: 'Favorites',
+  news:      'Newsroom',
+  nccpl:     'Insider Wire',
+  report:    'Today’s Brief',
+  bestpicks: 'Best Picks',
+  pipeline:  'Run Pipeline',
+  posts:     'Distribution',
+  pricing:   'Subscription',
+  admin:     'Admin',
 }
-
-const NAV = [
-  { id: 'live',     label: 'Live Desk',      blurb: 'Charts · prices · signals' },
-  { id: 'favorites',label: 'Favorites',      blurb: 'Your starred stocks' },
-  { id: 'pipeline', label: 'Run Pipeline',   blurb: 'Trigger full analysis' },
-  { id: 'news',     label: 'Newsroom',       blurb: 'Stories across sources' },
-  { id: 'psx',      label: 'PSX Universe',   blurb: 'Every listed stock' },
-  { id: 'nccpl',    label: 'Insider Wire',   blurb: 'NCCPL · FIPI · blocks' },
-  { id: 'report',   label: 'Today’s Brief', blurb: 'BUY / AVOID picks' },
-  { id: 'deepdive', label: 'Deep Dive',      blurb: 'Stocks · charts · news · AI' },
-  { id: 'posts',    label: 'Distribution',   blurb: 'Channel-ready content' },
-  { id: 'pricing',  label: 'Subscription',   blurb: 'Upgrade · billing · payments' },
-]
 
 export default function Dashboard({ onLogout }) {
   const [page, setPage]   = useState('live')
   const [status, setStatus] = useState(null)
   const [deepDive, setDeepDive] = useState({ symbols: [], articles: [] })
-  const { favorites, toggle: toggleFavorite } = useFavorites()
+  const [menuOpen, setMenuOpen] = useState(false)
+  const { favorites, toggle: toggleFavorite, error: favError, clearError } = useFavorites()
   const [me, setMe]       = useState(() => ({
     tier:  localStorage.getItem('psx_tier')  || 'free',
     email: localStorage.getItem('psx_email') || '',
     name:  localStorage.getItem('psx_name')  || '',
     is_admin: localStorage.getItem('psx_is_admin') === 'true',
+    can_view_best_picks: localStorage.getItem('psx_best_picks') === 'true',
     subscription: null,
   }))
 
@@ -96,7 +52,7 @@ export default function Dashboard({ onLogout }) {
     return () => clearInterval(iv)
   }, [])
 
-  // Re-fetch the user's tier/subscription on mount so masthead is fresh
+  // Re-fetch the user's tier/subscription on mount so the topbar is fresh
   useEffect(() => {
     api.me().then(u => {
       setMe({
@@ -104,12 +60,14 @@ export default function Dashboard({ onLogout }) {
         email:        u.email || '',
         name:         u.name  || '',
         is_admin:     !!u.is_admin,
+        can_view_best_picks: !!u.can_view_best_picks,
         subscription: u.subscription || null,
       })
       localStorage.setItem('psx_tier',  u.tier  || 'free')
       localStorage.setItem('psx_email', u.email || '')
       localStorage.setItem('psx_name',  u.name  || '')
       localStorage.setItem('psx_is_admin', String(!!u.is_admin))
+      localStorage.setItem('psx_best_picks', String(!!u.can_view_best_picks))
     }).catch(() => {})
   }, [])
 
@@ -145,107 +103,62 @@ export default function Dashboard({ onLogout }) {
     deepdive: StockDeepDivePage,
     posts:    PostsPage,
     pricing:  PricingPage,
+    bestpicks: BestPicksPage,
     admin:    AdminPage,
   }[page]
 
-  // Admins get an extra section; everyone else sees the standard contents bar.
-  const nav = me.is_admin
-    ? [...NAV, { id: 'admin', label: 'Admin', blurb: 'Payments · users · access' }]
-    : NAV
-
-  const issue = new Date().toLocaleDateString('en-GB', {
-    weekday: 'short', day: '2-digit', month: 'short', year: 'numeric',
-  }).toUpperCase()
-
-  const activeIndex = nav.findIndex(n => n.id === page)
+  function navigate(id) {
+    setPage(id)
+    setMenuOpen(false)
+  }
 
   return (
-    <div className="h-screen flex flex-col bg-ink text-ivory noise overflow-hidden">
-      {/* ── MASTHEAD ────────────────────────────────────── */}
-      <header className="px-6 lg:px-10 pt-5 pb-3 border-b border-smoke">
-        <div className="flex items-end justify-between gap-6">
-          <div className="flex items-baseline gap-4">
-            <h1 className="masthead text-3xl lg:text-4xl">
-              PSX <span className="italic font-light text-mute">Trading Desk</span>
-            </h1>
-            <span className="hidden md:inline eyebrow-vine pb-1">EDITION 01</span>
-          </div>
-          <div className="flex items-center gap-6 pb-1">
-            <div className="hidden md:flex items-center gap-2 font-mono text-xs text-ghost uppercase tracking-wider">
-              <span className="dot" style={{ background: status ? 'var(--leaf)' : 'var(--mute)' }} />
-              {status?.pipeline_running ? 'PIPELINE LIVE' : 'STANDING BY'}
-            </div>
-            <div className="eyebrow">{issue}</div>
-
-            {/* Tier badge — and upgrade CTA when free */}
-            <TierBadge me={me} onGoPricing={() => setPage('pricing')} />
-
-            <button onClick={onLogout} className="btn-ghost text-xs uppercase tracking-wider">Sign out</button>
-          </div>
+    <div className="h-screen flex bg-base text-primary overflow-hidden">
+      {/* Favorites error toast — surfaces failures the hook used to swallow. */}
+      {favError && (
+        <div
+          className="fixed top-4 right-4 z-50 max-w-sm px-4 py-3 rounded-lg border border-down bg-down-tint text-down text-sm shadow-[0_8px_24px_rgba(15,27,45,0.12)] cursor-pointer"
+          onClick={clearError}
+          title="Dismiss"
+        >
+          {favError}
         </div>
-        {/* Section index — like a newspaper's contents bar */}
-        <nav className="mt-4 -mb-3 flex items-end gap-6 overflow-x-auto pb-2">
-          {nav.map(({ id, label }, i) => (
-            <button
-              key={id}
-              onClick={() => setPage(id)}
-              className="group flex-shrink-0 text-left"
-            >
-              <div className="font-mono text-[10px] text-mute uppercase tracking-wider mb-0.5">
-                §{String(i + 1).padStart(2, '0')}
-              </div>
-              <div
-                className="font-display font-semibold text-base lg:text-lg pb-1 border-b-2 transition-colors"
-                style={{
-                  color:        page === id ? 'var(--ivory)' : 'var(--ghost)',
-                  borderColor:  page === id ? 'var(--ivory)' : 'transparent',
-                }}
-              >
-                {label}
-              </div>
-            </button>
-          ))}
-        </nav>
-      </header>
+      )}
 
-      {/* ── MAIN CONTENT ────────────────────────────────── */}
-      <main className="flex-1 overflow-auto">
-        {/* Section header strip — every page gets the same chrome */}
-        <div className="px-6 lg:px-10 pt-6 pb-2">
-          <div className="flex items-baseline justify-between editorial-rule-thick pt-1">
-            <div className="flex items-baseline gap-3">
-              <span className="font-mono text-mute text-xs">§{String(activeIndex + 1).padStart(2, '0')}</span>
-              <span className="eyebrow-ivory">{nav[activeIndex]?.blurb}</span>
-            </div>
-            {status && (
-              <div className="flex items-center gap-3 font-mono text-[10px] uppercase tracking-wider text-mute">
-                <span className="flex items-center gap-1.5">
-                  <span className="dot" style={{ background: status.google_news?.exists     ? 'var(--leaf)' : 'var(--rust)' }} /> NEWS
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="dot" style={{ background: status.psx_data?.exists        ? 'var(--leaf)' : 'var(--rust)' }} /> PSX
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="dot" style={{ background: status.dawn_business?.exists   ? 'var(--leaf)' : 'var(--rust)' }} /> DAWN
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="dot" style={{ background: status.profit_pakistan?.exists ? 'var(--leaf)' : 'var(--rust)' }} /> PROFIT
-                </span>
-              </div>
-            )}
+      <Sidebar
+        page={page}
+        onNavigate={navigate}
+        me={me}
+        status={status}
+        onLogout={onLogout}
+        onGoPricing={() => navigate('pricing')}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        <Topbar
+          title={TITLES[page] || ''}
+          status={status}
+          me={me}
+          onGoPricing={() => navigate('pricing')}
+          onLogout={onLogout}
+          onOpenMenu={() => setMenuOpen(true)}
+        />
+
+        <main className="flex-1 overflow-auto bg-base">
+          <div className="p-6 lg:p-8 max-w-screen-2xl mx-auto">
+            <Page
+              status={status}
+              onStatusRefresh={() => api.getStatus().then(setStatus).catch(() => {})}
+              symbols={deepDive.symbols}
+              articles={deepDive.articles}
+              favorites={favorites}
+              onToggleFavorite={toggleFavorite}
+            />
           </div>
-        </div>
-        <div className="px-6 lg:px-10 pb-12">
-          <Page
-            status={status}
-            onStatusRefresh={() => api.getStatus().then(setStatus).catch(() => {})}
-            symbols={deepDive.symbols}
-            articles={deepDive.articles}
-            favorites={favorites}
-            onToggleFavorite={toggleFavorite}
-          />
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   )
 }

@@ -19,6 +19,23 @@ class ReasoningStep(BaseModel):
     content: str = Field(description="One or two concise sentences for this step")
 
 
+# ─── Triage verdict (Tier 1 — fast batch keep/drop) ───
+
+class TriageVerdict(BaseModel):
+    symbol: str
+    keep: bool = Field(description="True if tradeable today, else drop")
+    conviction: int = Field(
+        description="0-100, higher = stronger setup. Range enforced by the prompt, not the schema."
+    )
+    why: str = Field(description="One line: the single deciding factor")
+
+
+class TriageBatch(BaseModel):
+    verdicts: List[TriageVerdict] = Field(
+        description="One verdict per input symbol; do not add or drop symbols"
+    )
+
+
 # ─── News Analyst output ───
 
 class NewsStory(BaseModel):
@@ -90,6 +107,10 @@ class StockSignal(BaseModel):
     sma_signal: str = ""
     trend: str = ""
     vol_label: str = ""
+    rsi14: Optional[float] = None
+    vol_ratio: Optional[float] = None
+    w52_high_pct: Optional[float] = None
+    change_pct_num: Optional[float] = None
     insider_signal: str = Field(default="", description="BUY_VERY_HIGH | BUY_HIGH | SELL_VERY_HIGH | ...")
     fipi_signal: str = Field(default="", description="FOREIGN_BUY_HIGH | FOREIGN_SELL_HIGH | ...")
     setup_note: str = Field(description="One-sentence rationale for shortlisting")

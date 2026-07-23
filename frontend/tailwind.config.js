@@ -4,26 +4,31 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        // Display serif — variable Fraunces. Use for HUGE editorial headlines.
+        // Display serif — Fraunces. Demoted: page titles + sidebar logo only.
         display: ['"Fraunces"', 'ui-serif', 'Georgia', 'serif'],
-        // UI sans — Instrument Sans. Distinctive grotesk, NOT Inter/Roboto/Arial.
+        // UI sans — Instrument Sans.
         sans:    ['"Instrument Sans"', 'ui-sans-serif', 'system-ui'],
         // Mono for every number, ticker, percentage.
         mono:    ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
       },
       colors: {
-        ink:    '#0B0A08',   // warm near-black background
-        ash:    '#1A1916',   // elevated surface
-        smoke:  '#2A2825',   // borders
-        mute:   '#6B6960',   // secondary text
-        ghost:  '#A8A398',   // tertiary text
-        bone:   '#E8E2D3',   // secondary paper
-        paper:  '#F5F0E1',   // warm cream surface
-        ivory:  '#F8F4E8',   // primary text on dark
-        vine:   '#0E5A3A',   // PSX/Pakistan green — the accent
-        leaf:   '#2E8B57',   // UP (gains)
-        rust:   '#B8412C',   // DOWN (losses) — burnt, not screaming
-        ember:  '#D97706',   // caution / amber
+        // ── Semantic tokens — single source of truth in index.css :root ──
+        base:    'var(--bg-base)',
+        surface: 'var(--bg-surface)',
+        raised:  'var(--bg-raised)',
+        inset:   'var(--bg-inset)',
+        line:           'var(--border-subtle)',
+        'line-strong':  'var(--border-strong)',
+        primary:   'var(--text-primary)',
+        secondary: 'var(--text-secondary)',
+        muted:     'var(--text-muted)',
+        accent: { DEFAULT: 'var(--accent)', strong: 'var(--accent-strong)', tint: 'var(--accent-tint)' },
+        up:     { DEFAULT: 'var(--up)',     tint: 'var(--up-tint)' },
+        down:   { DEFAULT: 'var(--down)',   tint: 'var(--down-tint)' },
+        warn:   { DEFAULT: 'var(--warn)',   tint: 'var(--warn-tint)' },
+        info:   { DEFAULT: 'var(--info)',   tint: 'var(--info-tint)' },
+        violet: { DEFAULT: 'var(--violet)', tint: 'var(--violet-tint)' },
+        danger: 'var(--danger)',
       },
       letterSpacing: {
         masthead: '-0.04em',

@@ -472,6 +472,10 @@ def save_trading_report_with_picks(run_id: uuid.UUID, report: dict) -> uuid.UUID
 
     with SessionLocal() as session:
         session.add(tr)
+        # Flush the parent report so its row exists before the picks insert —
+        # picks reference report_id as a raw value (no ORM relationship), so
+        # without this SQLAlchemy may insert picks first → picks_report_id_fkey.
+        session.flush()
         for pk in picks:
             session.add(pk)
         session.commit()

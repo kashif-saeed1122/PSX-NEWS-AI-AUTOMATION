@@ -4,15 +4,15 @@ import { tierAtLeast } from '../components/PaywallStub'
 import { StarButton } from '../favorites'
 import {
   PriceChart, RSIChart, VolumeChart, ChartLegend,
-  TIMEFRAMES, UP, DOWN, IVORY,
+  TIMEFRAMES,
 } from '../components/StockCharts'
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-const signalColor = (sig) =>
-  sig?.includes('BUY')  ? UP :
-  sig?.includes('SELL') ? DOWN :
-  'var(--ember)'
+const signalTone = (sig) =>
+  sig?.includes('BUY')  ? { text: 'text-up',   bg: 'bg-up' } :
+  sig?.includes('SELL') ? { text: 'text-down', bg: 'bg-down' } :
+  { text: 'text-warn', bg: 'bg-warn' }
 
 function gotoPricing() {
   window.dispatchEvent(new CustomEvent('psx:goto', { detail: 'pricing' }))
@@ -20,17 +20,17 @@ function gotoPricing() {
 
 function NewsList({ articles, emptyLabel }) {
   if (!articles?.length) {
-    return <p className="text-mute text-sm font-mono py-3">› {emptyLabel}</p>
+    return <p className="text-muted text-sm font-mono py-3">› {emptyLabel}</p>
   }
   return (
-    <div className="divide-y divide-smoke">
+    <div className="divide-y divide-line">
       {articles.map((a, i) => {
         const inner = (
           <div className="flex items-baseline gap-3 py-2.5">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-vine flex-shrink-0 w-20 truncate">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-info flex-shrink-0 w-20 truncate">
               {a.source || 'WIRE'}
             </span>
-            <p className="text-sm text-ivory leading-snug min-w-0">{a.title}</p>
+            <p className="text-sm text-primary leading-snug min-w-0">{a.title}</p>
           </div>
         )
         return a.link
@@ -46,30 +46,30 @@ function NewsList({ articles, emptyLabel }) {
 function Verdict({ state, verdict }) {
   if (state === 'locked') {
     return (
-      <div className="panel p-5 space-y-3">
-        <div className="eyebrow-ivory">AI Trader Brief · LOCKED</div>
-        <p className="text-ghost text-sm leading-relaxed">
+      <div className="panel panel-violet p-5 space-y-3">
+        <div className="eyebrow text-violet">AI Trader Brief · LOCKED</div>
+        <p className="text-secondary text-sm leading-relaxed">
           The deep 10-step AI verdict (entry · targets · stop-loss · reasoning, plus NCCPL
-          insider and sector-rotation reads) is part of the <strong className="text-ivory">Pro</strong> desk.
+          insider and sector-rotation reads) is part of the <strong className="text-primary">Pro</strong> desk.
           Charts and news above are open to everyone.
         </p>
-        <button onClick={gotoPricing} className="btn btn-vine">Upgrade to Pro →</button>
+        <button onClick={gotoPricing} className="btn btn-primary">Upgrade to Pro →</button>
       </div>
     )
   }
   if (state === 'loading') {
     return (
-      <div className="panel p-5 space-y-2 animate-pulse">
-        <div className="eyebrow-ivory mb-3">AI Trader Brief · running…</div>
-        {[90, 70, 80, 60].map((w, i) => <div key={i} className="h-3 bg-smoke" style={{ width: `${w}%` }} />)}
+      <div className="panel panel-violet p-5 space-y-2 animate-pulse">
+        <div className="eyebrow text-violet mb-3">AI Trader Brief · running…</div>
+        {[90, 70, 80, 60].map((w, i) => <div key={i} className="h-3 bg-raised rounded" style={{ width: `${w}%` }} />)}
       </div>
     )
   }
   if (state === 'error' || verdict?.error) {
     return (
-      <div className="panel p-5">
-        <div className="eyebrow-ivory mb-2">AI Trader Brief</div>
-        <p className="font-mono text-xs uppercase tracking-wider" style={{ color: DOWN }}>
+      <div className="panel panel-violet p-5">
+        <div className="eyebrow text-violet mb-2">AI Trader Brief</div>
+        <p className="font-mono text-xs uppercase tracking-wider text-danger">
           › {verdict?.error || 'Analysis failed. Check API key & server.'}
         </p>
       </div>
@@ -80,53 +80,53 @@ function Verdict({ state, verdict }) {
   if (!p) return null
 
   return (
-    <div className="panel p-5 space-y-4">
-      <div className="eyebrow-ivory">AI Trader Brief · 10-step</div>
+    <div className="panel panel-violet p-5 space-y-4">
+      <div className="eyebrow text-violet">AI Trader Brief · 10-step</div>
 
       {/* Headline signal */}
       <div>
         <div className="eyebrow mb-1">VERDICT</div>
         <div className="flex items-baseline justify-between gap-4">
-          <div className="font-display font-bold text-3xl tracking-tight" style={{ color: signalColor(p.signal) }}>
+          <div className={`font-display font-bold text-3xl tracking-tight ${signalTone(p.signal).text}`}>
             {p.signal?.replace('_', ' ')}
           </div>
           <div className="text-right">
             <div className="eyebrow">CONFIDENCE</div>
-            <div className="font-mono text-2xl num font-semibold" style={{ color: signalColor(p.signal) }}>
-              {p.confidence}<span className="text-mute text-sm"> /100</span>
+            <div className={`font-mono text-2xl num font-semibold ${signalTone(p.signal).text}`}>
+              {p.confidence}<span className="text-muted text-sm"> /100</span>
             </div>
           </div>
         </div>
-        <div className="h-px bg-smoke mt-2 relative">
-          <div className="absolute inset-y-0 left-0"
-            style={{ width: `${p.confidence}%`, background: signalColor(p.signal), height: '2px', top: '-1px' }} />
+        <div className="h-px bg-line mt-2 relative">
+          <div className={`absolute inset-y-0 left-0 ${signalTone(p.signal).bg}`}
+            style={{ width: `${p.confidence}%`, height: '2px', top: '-1px' }} />
         </div>
       </div>
 
       {/* Entry / Targets / SL */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-x-6 gap-y-3 font-mono">
-        <div><div className="eyebrow mb-0.5">ENTRY</div><div className="text-ivory num text-sm">{p.entry_low} <span className="text-mute">·</span> {p.entry_high}</div></div>
-        <div><div className="eyebrow mb-0.5">TARGET 1</div><div className="num text-sm" style={{ color: UP }}>{p.target1 ?? '—'}</div></div>
-        <div><div className="eyebrow mb-0.5">TARGET 2</div><div className="num text-sm" style={{ color: UP }}>{p.target2 ?? '—'}</div></div>
-        <div><div className="eyebrow mb-0.5">STOP LOSS</div><div className="num text-sm" style={{ color: DOWN }}>{p.stop_loss ?? '—'}</div></div>
+        <div><div className="eyebrow mb-0.5">ENTRY</div><div className="text-primary num text-sm">{p.entry_low} <span className="text-muted">·</span> {p.entry_high}</div></div>
+        <div><div className="eyebrow mb-0.5">TARGET 1</div><div className="num text-sm text-up">{p.target1 ?? '—'}</div></div>
+        <div><div className="eyebrow mb-0.5">TARGET 2</div><div className="num text-sm text-up">{p.target2 ?? '—'}</div></div>
+        <div><div className="eyebrow mb-0.5">STOP LOSS</div><div className="num text-sm text-down">{p.stop_loss ?? '—'}</div></div>
       </div>
 
       {p.time_horizon && (
-        <div className="editorial-rule pt-2 flex items-baseline gap-2">
+        <div className="border-t border-line pt-2 flex items-baseline gap-2">
           <span className="eyebrow">HORIZON</span>
-          <span className="font-mono text-sm text-ivory">{p.time_horizon}</span>
+          <span className="font-mono text-sm text-primary">{p.time_horizon}</span>
         </div>
       )}
 
       {p.key_catalyst && (
         <div className="flex items-baseline gap-2">
           <span className="eyebrow">CATALYST</span>
-          <span className="text-ghost text-sm">{p.key_catalyst}</span>
+          <span className="text-secondary text-sm">{p.key_catalyst}</span>
         </div>
       )}
 
       {p.reasoning && (
-        <div className="text-sm text-ivory leading-relaxed font-sans border-l-2 border-ivory pl-3">
+        <div className="text-sm text-primary leading-relaxed font-sans border-l-2 border-violet pl-3">
           {p.reasoning}
         </div>
       )}
@@ -141,7 +141,7 @@ function Verdict({ state, verdict }) {
         ].filter(([, v]) => v).map(([label, v]) => (
           <div key={label}>
             <div className="eyebrow mb-1">{label}</div>
-            <div className="text-ghost text-sm leading-snug">{v}</div>
+            <div className="text-secondary text-sm leading-snug">{v}</div>
           </div>
         ))}
       </div>
@@ -151,15 +151,15 @@ function Verdict({ state, verdict }) {
           <div className="eyebrow mb-1.5">RISK</div>
           <ul className="space-y-1">
             {p.risk_factors.map((r, i) => (
-              <li key={i} className="flex items-start gap-2 text-sm text-ghost">
-                <span style={{ color: DOWN }}>—</span><span>{r}</span>
+              <li key={i} className="flex items-start gap-2 text-sm text-secondary">
+                <span className="text-warn">—</span><span>{r}</span>
               </li>
             ))}
           </ul>
         </div>
       )}
 
-      <p className="font-mono text-[10px] uppercase tracking-wider text-mute pt-2 border-t border-smoke">
+      <p className="font-mono text-[10px] uppercase tracking-wider text-muted pt-2 border-t border-line">
         Not financial advice. Do your own research.
       </p>
     </div>
@@ -178,21 +178,21 @@ function Evidence({ verdict }) {
 
   return (
     <details className="panel p-4" open>
-      <summary className="eyebrow-ivory cursor-pointer select-none">
+      <summary className="eyebrow text-primary cursor-pointer select-none">
         What the AI considered
       </summary>
       <div className="mt-3 space-y-3 text-sm">
         <div className="flex flex-wrap gap-2 font-mono text-[10px] uppercase tracking-wider">
-          <span className="px-2 py-0.5 border border-smoke text-ghost">{candles} candles · 6mo</span>
-          <span className="px-2 py-0.5 border border-smoke text-ghost">{stockN} stock news</span>
-          <span className="px-2 py-0.5 border border-smoke text-ghost">{marketN} macro news</span>
-          <span className="px-2 py-0.5 border border-smoke text-ghost">{nccpl.length} NCCPL signal{nccpl.length === 1 ? '' : 's'}</span>
+          <span className="px-2 py-0.5 rounded-full bg-raised text-secondary">{candles} candles · 6mo</span>
+          <span className="px-2 py-0.5 rounded-full bg-raised text-secondary">{stockN} stock news</span>
+          <span className="px-2 py-0.5 rounded-full bg-raised text-secondary">{marketN} macro news</span>
+          <span className="px-2 py-0.5 rounded-full bg-raised text-secondary">{nccpl.length} NCCPL signal{nccpl.length === 1 ? '' : 's'}</span>
         </div>
 
         {ev.ph_signals && (
           <div>
             <div className="eyebrow mb-1">TECHNICAL SIGNALS (rolling store)</div>
-            <pre className="text-ghost text-xs whitespace-pre-wrap font-mono leading-snug">{ev.ph_signals}</pre>
+            <pre className="text-secondary text-xs whitespace-pre-wrap font-mono leading-snug bg-inset rounded-lg p-2">{ev.ph_signals}</pre>
           </div>
         )}
 
@@ -200,7 +200,7 @@ function Evidence({ verdict }) {
           <div>
             <div className="eyebrow mb-1">NCCPL · INSIDER / FOREIGN</div>
             <ul className="space-y-0.5">
-              {nccpl.map((l, i) => <li key={i} className="text-ghost text-xs font-mono">‣ {l}</li>)}
+              {nccpl.map((l, i) => <li key={i} className="text-secondary text-xs font-mono">‣ {l}</li>)}
             </ul>
           </div>
         )}
@@ -208,7 +208,7 @@ function Evidence({ verdict }) {
         {ev.sector_text && (
           <div>
             <div className="eyebrow mb-1">SECTOR PEERS</div>
-            <pre className="text-ghost text-xs whitespace-pre-wrap font-mono leading-snug max-h-48 overflow-y-auto">{ev.sector_text}</pre>
+            <pre className="text-secondary text-xs whitespace-pre-wrap font-mono leading-snug max-h-48 overflow-y-auto bg-inset rounded-lg p-2">{ev.sector_text}</pre>
           </div>
         )}
       </div>
@@ -264,14 +264,14 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
   return (
     <section className="anim-rise" style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }}>
       {/* Section masthead */}
-      <div className="flex items-baseline justify-between gap-6 editorial-rule-double pb-3">
+      <div className="flex items-baseline justify-between gap-6 border-b border-line pb-3">
         <div className="flex items-baseline gap-3">
-          <span className="font-mono text-mute text-xs">{String(index + 1).padStart(2, '0')}</span>
-          <span className="ticker text-2xl text-ivory">{symbol}</span>
+          <span className="font-mono text-muted text-xs">{String(index + 1).padStart(2, '0')}</span>
+          <span className="ticker text-2xl">{symbol}</span>
           {onToggleFavorite && (
             <StarButton symbol={symbol} favorites={favorites} onToggle={onToggleFavorite} variant="pill" />
           )}
-          {info.name && <span className="text-mute text-sm hidden md:inline">{info.name}</span>}
+          {info.name && <span className="text-muted text-sm hidden md:inline">{info.name}</span>}
         </div>
         <div className="eyebrow">{info.sector || 'PSX'}</div>
       </div>
@@ -287,19 +287,18 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
                   <div className={`hero-num ${up ? 'hero-num-up' : 'hero-num-down'}`}>
                     {up ? '▲' : '▼'}{Math.abs(chgp).toFixed(2)}<span className="text-2xl">%</span>
                   </div>
-                  <div className="font-mono text-ghost text-sm mt-1 num">
-                    Rs {last.close.toFixed(2)}<span className="text-mute"> · </span>{up ? '+' : ''}{chg.toFixed(2)}
+                  <div className="font-mono text-secondary text-sm mt-1 num">
+                    Rs {last.close.toFixed(2)}<span className="text-muted"> · </span>{up ? '+' : '−'}{Math.abs(chg).toFixed(2)}
                   </div>
                 </>
-              ) : <div className="text-mute text-sm font-mono">› no price data</div>}
+              ) : <div className="text-muted text-sm font-mono">› no price data</div>}
             </div>
             <div className="flex gap-4">
               {TIMEFRAMES.map(tf => (
                 <button key={tf} onClick={() => setTimeframe(tf)}
-                  className="font-mono text-xs uppercase tracking-wider pb-1 transition-colors"
-                  style={timeframe === tf
-                    ? { color: IVORY, borderBottom: '2px solid currentColor' }
-                    : { color: 'var(--mute)', borderBottom: '2px solid transparent' }}>
+                  className={`font-mono text-xs uppercase tracking-wider pb-1 transition-colors border-b-2 ${
+                    timeframe === tf ? 'text-primary border-accent' : 'text-muted border-transparent'
+                  }`}>
                   {tf}
                 </button>
               ))}
@@ -307,28 +306,28 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
           </div>
 
           {/* Charts */}
-          <div className="panel">
+          <div className="panel panel-accent">
             {chartError && (
               <div className="p-8 text-center">
-                <div className="eyebrow mb-2" style={{ color: DOWN }}>ERROR</div>
-                <p className="text-ghost text-sm">{chartError}</p>
+                <div className="eyebrow mb-2 text-danger">ERROR</div>
+                <p className="text-secondary text-sm">{chartError}</p>
               </div>
             )}
             {chartLoading && !chartError && (
               <div className="h-80 flex items-center justify-center">
-                <div className="font-mono text-xs uppercase tracking-wider text-mute animate-pulse">› loading market data…</div>
+                <div className="font-mono text-xs uppercase tracking-wider text-muted animate-pulse">› loading market data…</div>
               </div>
             )}
             {!chartLoading && ohlcv.length > 0 && (
               <>
                 <div className="px-3 pt-3"><PriceChart ohlcv={ohlcv} ta={ta} /><ChartLegend /></div>
                 {ta?.rsi?.length > 0 && (
-                  <div className="border-t border-smoke px-3 pt-2">
+                  <div className="border-t border-line px-3 pt-2">
                     <div className="eyebrow px-1 mb-1">RSI · 14</div>
                     <RSIChart rsiData={ta.rsi} />
                   </div>
                 )}
-                <div className="border-t border-smoke px-3 pt-2 pb-1">
+                <div className="border-t border-line px-3 pt-2 pb-1">
                   <div className="eyebrow px-1 mb-1">Volume</div>
                   <VolumeChart ohlcv={ohlcv} volSma20={ta?.vol_sma20} />
                 </div>
@@ -348,7 +347,7 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
               ].map(({ label, value }) => (
                 <div key={label}>
                   <div className="eyebrow mb-1">{label}</div>
-                  <div className="font-mono text-ivory text-base num">{value}</div>
+                  <div className="font-mono text-primary text-base num">{value}</div>
                 </div>
               ))}
             </div>
@@ -360,9 +359,9 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
           <Verdict state={verdictState} verdict={verdict} />
           {verdictState === 'done' && <Evidence verdict={verdict} />}
 
-          <div className="panel">
-            <div className="px-4 pt-3 pb-2 border-b border-smoke flex items-baseline justify-between">
-              <div className="eyebrow-ivory">News · {symbol}</div>
+          <div className="panel panel-info">
+            <div className="px-4 pt-3 pb-2 border-b border-line flex items-baseline justify-between">
+              <div className="eyebrow text-info">News · {symbol}</div>
               <div className="eyebrow">{stockNews.length} stories</div>
             </div>
             <div className="px-4 max-h-72 overflow-y-auto">
@@ -371,9 +370,9 @@ function StockSection({ symbol, verdict, verdictState, index, favorites, onToggl
           </div>
 
           {marketNews.length > 0 && (
-            <div className="panel">
-              <div className="px-4 pt-3 pb-2 border-b border-smoke flex items-baseline justify-between">
-                <div className="eyebrow-ivory">Macro · market-wide</div>
+            <div className="panel panel-info">
+              <div className="px-4 pt-3 pb-2 border-b border-line flex items-baseline justify-between">
+                <div className="eyebrow text-info">Macro · market-wide</div>
                 <div className="eyebrow">{marketNews.length}</div>
               </div>
               <div className="px-4 max-h-56 overflow-y-auto">
@@ -420,12 +419,12 @@ export default function StockDeepDivePage({ symbols = [], articles = [], favorit
   if (!symbols.length) {
     return (
       <div className="max-w-2xl mx-auto text-center py-20 anim-rise">
-        <div className="eyebrow-vine mb-3">DEEP DIVE</div>
+        <div className="eyebrow-accent mb-3">DEEP DIVE</div>
         <h2 className="masthead text-3xl mb-4">Nothing selected yet.</h2>
-        <p className="text-ghost text-sm leading-relaxed">
-          Pick one or more stocks from the <strong className="text-ivory">Live Desk</strong> (chips or the
-          Multi-Stock Screener) or the <strong className="text-ivory">Newsroom</strong>, then hit
-          <span className="font-mono text-ivory"> Deep Dive →</span>. Each stock opens here with its chart,
+        <p className="text-secondary text-sm leading-relaxed">
+          Pick one or more stocks from the <strong className="text-primary">Live Desk</strong> (chips or the
+          Multi-Stock Screener) or the <strong className="text-primary">Newsroom</strong>, then hit
+          <span className="font-mono text-primary"> Deep Dive →</span>. Each stock opens here with its chart,
           candles, the AI 10-step verdict, and the news specific to it.
         </p>
       </div>
@@ -443,30 +442,30 @@ export default function StockDeepDivePage({ symbols = [], articles = [], favorit
       {/* Page header */}
       <div className="flex items-baseline justify-between gap-6">
         <div>
-          <div className="eyebrow-vine mb-1">DEEP DIVE</div>
+          <div className="eyebrow-accent mb-1">DEEP DIVE</div>
           <h2 className="masthead text-2xl lg:text-3xl">
             {symbols.length} stock{symbols.length > 1 ? 's' : ''} · full briefing
           </h2>
         </div>
-        <div className="font-mono text-[10px] uppercase tracking-wider text-mute hidden md:flex items-center gap-2">
-          <span className="dot" style={{ background: state === 'done' ? UP : state === 'locked' ? DOWN : 'var(--mute)' }} />
+        <div className="font-mono text-[10px] uppercase tracking-wider text-muted hidden md:flex items-center gap-2">
+          <span className={`dot ${state === 'done' ? 'bg-up' : state === 'locked' ? 'bg-down' : 'bg-muted'}`} />
           {state === 'loading' ? 'AI ANALYSING…' : state === 'locked' ? 'VERDICTS LOCKED · PRO' : state === 'done' ? 'AI COMPLETE' : ''}
         </div>
       </div>
 
       {/* Analysis error (e.g. monthly limit reached, or Anthropic not configured) */}
       {state === 'error' && errMsg && (
-        <div className="panel p-4 border-l-2" style={{ borderColor: DOWN }}>
-          <div className="eyebrow mb-1" style={{ color: DOWN }}>ANALYSIS UNAVAILABLE</div>
-          <p className="text-ivory text-sm">{errMsg}</p>
-          <p className="text-mute text-xs mt-1 font-mono">Charts and news below still load normally.</p>
+        <div className="panel p-4 border-l-2 border-l-danger">
+          <div className="eyebrow mb-1 text-danger">ANALYSIS UNAVAILABLE</div>
+          <p className="text-primary text-sm">{errMsg}</p>
+          <p className="text-muted text-xs mt-1 font-mono">Charts and news below still load normally.</p>
         </div>
       )}
 
       {/* Selected-news strip (from Newsroom) */}
       {articles?.length > 0 && (
         <div className="panel p-4">
-          <div className="eyebrow-ivory mb-2">Your selected news · {articles.length}</div>
+          <div className="eyebrow text-primary mb-2">Your selected news · {articles.length}</div>
           <NewsList
             articles={articles.slice(0, 12).map(a => ({ title: a.title, source: a.source, link: a.link }))}
             emptyLabel="No articles."

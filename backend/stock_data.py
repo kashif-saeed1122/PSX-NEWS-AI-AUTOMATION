@@ -236,19 +236,42 @@ def get_live_prices(symbols: list) -> list:
     return result
 
 
-def get_analysis_context(symbol: str) -> dict:
-    """Return compact context (TA summary + fundamentals) for the AI prediction prompt."""
-    data = get_historical(symbol, "3M")
+# How many months of raw candles to feed the model → which yfinance window to
+# fetch. We always fetch wider than requested so multi-day TA (SMA50/200) stays
+# valid, then slice the tail to the requested window.
+_MONTHS_TIMEFRAME = {1: "3M", 3: "3M", 6: "1Y", 12: "1Y"}
+_CANDLE_CAP = 250          # hard cap on candles fed to the prompt (protects context length)
+_TRADING_DAYS_PER_MONTH = 22
+
+
+def get_analysis_context(symbol: str, months: int = 3) -> dict:
+    """Return compact context (TA summary + fundamentals + recent candles) for the
+    AI prediction prompt.
+
+    `months` controls how many months of *raw daily candles* are handed to the
+    model (1 / 3 / 6 / 12); TA indicators are always computed on the full fetched
+    window, so increasing this only widens the price-action the model can read.
+    """
+    try:
+        months = int(months)
+    except (TypeError, ValueError):
+        months = 3
+    if months not in _MONTHS_TIMEFRAME:
+        months = 3
+
+    data = get_historical(symbol, _MONTHS_TIMEFRAME[months])
     if "error" in data:
         return data
     ta   = data.get("ta", {})
     info = data.get("info", {})
-    tail = data.get("ohlcv", [])[-20:]  # last 20 candles for price context
+    window = min(months * _TRADING_DAYS_PER_MONTH, _CANDLE_CAP)
+    tail = data.get("ohlcv", [])[-window:]
     return {
         "symbol":     symbol,
         "ta_summary": ta.get("summary", {}),
         "info":       info,
         "recent_ohlcv": tail,
+        "candle_months": months,
     }
 
 

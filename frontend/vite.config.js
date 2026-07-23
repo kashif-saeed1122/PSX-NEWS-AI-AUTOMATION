@@ -15,6 +15,9 @@ export default defineConfig({
       '/subscriptions': 'http://localhost:8000',
       '/payments':      'http://localhost:8000',
       '/admin':         'http://localhost:8000',
+      '/runs':          'http://localhost:8000',
+      '/best-picks':    'http://localhost:8000',
+      '/favorites':     'http://localhost:8000',
     }
   }
 })

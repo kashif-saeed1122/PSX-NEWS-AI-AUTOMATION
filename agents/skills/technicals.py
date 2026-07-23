@@ -11,6 +11,36 @@ from __future__ import annotations
 from typing import Iterable
 from scrapers import price_history as ph
 
+# Postgres is the system of record (DB-first). Signals are computed from the
+# stock_prices table via db.reads; the JSON path (ph.get_all_signals) is a
+# fallback that returns {} unless WRITE_JSON_FILES=true.
+try:
+    from db import reads as _db_reads
+    _DB_ENABLED = True
+except Exception:
+    _db_reads = None
+    _DB_ENABLED = False
+
+
+def load_signals_map() -> dict:
+    """Return {symbol: signals_dict} for the whole universe, DB-first.
+
+    Prefers db.reads.price_signals() (computed from stock_prices). Falls back to
+    the JSON-backed ph.get_all_signals() when the DB is unavailable or empty.
+    """
+    signals_map: dict = {}
+    if _db_reads is not None:
+        try:
+            signals_map = _db_reads.price_signals()
+        except Exception:
+            signals_map = {}
+    if not signals_map:
+        try:
+            signals_map = ph.get_all_signals()
+        except Exception:
+            signals_map = {}
+    return signals_map
+
 
 def _pct(s) -> float:
     try:
@@ -112,8 +142,42 @@ def _setup_score(stock: dict, signals: dict) -> tuple[float, str]:
     return score, rationale
 
 
-def score_universe(psx_data: dict, *, top_bullish: int = 20, top_bearish: int = 10) -> dict:
-    """Reduce ~480 stocks to a pre-ranked bullish + bearish shortlist.
+def _diverse_take(items: list[dict], n: int, cap: int,
+                  counts: dict[str, int] | None = None) -> list[dict]:
+    """Take up to `n` items, allowing at most `cap` per sector, in input order.
+
+    Keeps breadth: a single hot sector cannot crowd out the whole pool. Pass a
+    shared `counts` dict to enforce the cap ACROSS multiple takes (e.g. a Shariah
+    reserve followed by a general fill) — otherwise each take counts from zero
+    and a sector can exceed `cap` in the merged result.
+    """
+    out: list[dict] = []
+    per_sec = counts if counts is not None else {}
+    for s in items:
+        if len(out) >= n:
+            break
+        sec = s.get("sector") or "UNKNOWN"
+        if per_sec.get(sec, 0) >= cap:
+            continue
+        out.append(s)
+        per_sec[sec] = per_sec.get(sec, 0) + 1
+    return out
+
+
+def score_universe(
+    psx_data: dict,
+    *,
+    top_bullish: int = 60,
+    top_bearish: int = 20,
+    per_sector_cap: int = 8,
+    min_shariah: int = 15,
+    signals_map: dict | None = None,
+) -> dict:
+    """Reduce ~480 stocks to a pre-ranked, sector-diverse candidate pool.
+
+    The pool is intentionally WIDE (Tier 0 of the funnel): the LLM triage tier
+    narrows it further. `per_sector_cap` keeps breadth; `min_shariah` guarantees
+    the Shariah portfolio cannot starve downstream.
 
     Returns:
         {
@@ -122,10 +186,8 @@ def score_universe(psx_data: dict, *, top_bullish: int = 20, top_bearish: int = 
           "all_scored": [...]  # full list, for reference
         }
     """
-    try:
-        signals_map = ph.get_all_signals()
-    except Exception:
-        signals_map = {}
+    if signals_map is None:
+        signals_map = load_signals_map()
 
     all_stocks = psx_data.get("all_stocks", [])
     scored: list[dict] = []
@@ -160,13 +222,34 @@ def score_universe(psx_data: dict, *, top_bullish: int = 20, top_bearish: int = 
             "vol_label":  sig.get("vol_label", ""),
             "rsi14":      sig.get("rsi14"),
             "vol_ratio":  sig.get("vol_ratio"),
+            "w52_high_pct": sig.get("w52_high_pct"),
+            "change_pct_num": _pct(s.get("CHANGE (%)")),
             "score":     round(score, 2),
             "rationale": rationale,
         })
 
-    scored.sort(key=lambda x: x["score"], reverse=True)
-    bullish = [s for s in scored if s["score"] >  0][:top_bullish]
-    bearish = [s for s in reversed(scored) if s["score"] < 0][:top_bearish]
+    # Stable, deterministic ordering: score, then today's move, then symbol.
+    scored.sort(key=lambda x: (x["score"], x["change_pct_num"], x["symbol"]), reverse=True)
+
+    bullish_all = [s for s in scored if s["score"] > 0]
+    bearish_all = [s for s in reversed(scored) if s["score"] < 0]
+
+    # Reserve a Shariah minimum so the Shariah portfolio can't starve, then fill
+    # the rest with the most diverse, highest-scoring names. A SHARED sector
+    # counter keeps the per-sector cap honoured across both takes.
+    counts: dict[str, int] = {}
+    shariah_first = [s for s in bullish_all if s.get("shariah_compliant")]
+    reserved = _diverse_take(shariah_first, min_shariah, per_sector_cap, counts)
+    reserved_syms = {s["symbol"] for s in reserved}
+    remaining = [s for s in bullish_all if s["symbol"] not in reserved_syms]
+    bullish = reserved + _diverse_take(
+        remaining, max(0, top_bullish - len(reserved)), per_sector_cap, counts
+    )
+    # Restore score order after the quota merge (reserved names may be lower-scored).
+    bullish.sort(key=lambda x: (x["score"], x["change_pct_num"], x["symbol"]), reverse=True)
+
+    bearish = _diverse_take(bearish_all, top_bearish, per_sector_cap)
+
     return {"bullish": bullish, "bearish": bearish, "all_scored": scored}
 
 

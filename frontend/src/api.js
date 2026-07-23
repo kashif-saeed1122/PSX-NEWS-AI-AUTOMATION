@@ -121,6 +121,13 @@ export const api = {
       body: JSON.stringify({ is_admin }),
     })
   },
+  /** Grant/revoke a user's access to the best-stocks screener. */
+  setUserBestPicks(userId, enabled) {
+    return request(`/admin/users/${userId}/best-picks`, {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    })
+  },
   /** User's own payment history. */
   getMyPayments()      { return request('/payments/me') },
   /** Cancel one of your own pending payments. */
@@ -196,6 +203,37 @@ export const api = {
       body: JSON.stringify({ symbol, tone, platform }),
     })
   },
+
+  // ── Per-stock run config ──────────────────────────────────────
+  /** A user's saved evaluation prefs for a stock (pre-fills the config drawer). */
+  getStockConfig(symbol)            { return request(`/stocks/${symbol}/config`) },
+  saveStockConfig(symbol, cfg)      {
+    return request(`/stocks/${symbol}/config`, { method: 'PUT', body: JSON.stringify(cfg) })
+  },
+  /** Already-fetched articles (with ids) relevant to a stock, for the news picker. */
+  getStockNewsOptions(symbol, company = '', days = 7) {
+    const q = new URLSearchParams({ ...(company ? { company } : {}), days: String(days) }).toString()
+    return request(`/stocks/${symbol}/news-options?${q}`)
+  },
+
+  // ── Selected-stocks evaluation run (≤20) + draft posts ─────────
+  /** stocks: [{symbol, candle_months, include_nccpl, include_sector_peers, article_ids}] */
+  runSelected(stocks, saveConfig = true) {
+    return request('/runs/selected', {
+      method: 'POST',
+      body: JSON.stringify({ stocks, save_config: saveConfig }),
+    })
+  },
+  getSelectedRun(runId)             { return request(`/runs/selected/${runId}`) },
+  publishSelectedDrafts(runId, channels = null) {
+    return request(`/runs/selected/${runId}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({ channels }),
+    })
+  },
+
+  // ── Best-stocks screener (admin / granted) ─────────────────────
+  getBestPicks(topN = 15)           { return request(`/best-picks?top_n=${topN}`) },
 
   // ── NCCPL Intelligence ────────────────────────────────────────
   getNccplInsiders()             { return request('/data/nccpl/insiders') },

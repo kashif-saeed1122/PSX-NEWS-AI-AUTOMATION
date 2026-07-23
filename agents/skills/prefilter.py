@@ -31,9 +31,3 @@ def dedupe_headlines(articles: list[dict], similarity: float = 0.85) -> list[dic
             out.append(a)
             seen_titles.append(title)
     return out
-
-
-def is_shariah_compliant(stock: dict) -> bool:
-    """A stock is Shariah-compliant if listed in KMI30 or KMIALLSHR."""
-    listed = stock.get("LISTED IN", "") or stock.get("kmi_index", "")
-    return "KMI30" in listed or "KMIALLSHR" in listed

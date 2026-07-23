@@ -29,6 +29,9 @@ PROVIDER_MODELS = {
 DEFAULT_PROVIDER = "openai"
 DEFAULT_MODEL    = "gpt-4.1-mini"
 DEFAULT_CAPS     = {"deep": 10, "selected": 20}
+# Per-user, per-DAY caps for the heavy pipeline triggers (vs. the monthly
+# DEFAULT_CAPS above which meter the AI analysis buckets).
+DEFAULT_DAILY_CAPS = {"full_run": 5, "data_fetch": 5}
 
 _SETTING_DEFAULT = "llm_default"
 _SETTING_CAPS    = "rate_limits"
@@ -248,3 +251,46 @@ def usage_summary(user) -> dict:
         }
         for kind in ("deep", "selected")
     }
+
+
+# ── Daily rate limiting (pipeline triggers) ───────────────────────
+
+def _day() -> str:
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def enforce_and_count_daily(user, kind: str, cap: int | None = None) -> None:
+    """Raise 429 if the user hit today's cap for `kind`, else +1. Admins are
+    exempt and never counted. `kind` ∈ {'full_run', 'data_fetch'}; the daily
+    bucket keys off period='YYYY-MM-DD' in the same usage_counters table."""
+    if getattr(user, "is_admin", False):
+        return
+    if cap is None:
+        cap = DEFAULT_DAILY_CAPS.get(kind, 0)
+    period = _day()
+    with SessionLocal() as s:
+        row = s.get(UsageCounter, (user.id, period, kind))
+        used = row.count if row else 0
+        if used >= cap:
+            raise HTTPException(
+                429,
+                f"Daily limit reached ({cap}/day for '{kind.replace('_', ' ')}'). Resets at midnight.",
+            )
+        if row:
+            row.count = used + 1
+        else:
+            s.add(UsageCounter(user_id=user.id, period=period, kind=kind, count=1))
+        s.commit()
+
+
+def daily_usage(user) -> dict:
+    """Today's {full_run, data_fetch} used/cap for one user (admins unlimited).
+    Drives the 'N/5 today' indicators on the Pipeline page."""
+    period = _day()
+    admin = bool(getattr(user, "is_admin", False))
+    out: dict = {}
+    with SessionLocal() as s:
+        for kind, cap in DEFAULT_DAILY_CAPS.items():
+            row = s.get(UsageCounter, (user.id, period, kind))
+            out[kind] = {"used": row.count if row else 0, "cap": None if admin else cap}
+    return out

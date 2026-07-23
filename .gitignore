@@ -128,3 +128,6 @@ ai-fe-skills/
 .claude/
 _bmad/
 _bmad-output/
+
+# Local marketing drafts (publish manually, not via the repo)
+marketing/

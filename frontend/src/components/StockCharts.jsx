@@ -10,17 +10,24 @@ export const WATCHLIST = [
 ]
 export const TIMEFRAMES = ['1D','1W','1M','3M','1Y']
 
-// Chart theme — matches the editorial palette.
+// Chart theme — light fintech palette. The ONLY place raw hex is allowed.
 export const CHART_THEME = {
-  background:  { type: 'solid', color: '#1A1916' },   // --ash
-  textColor:   '#A8A398',                              // --ghost
-  borderColor: '#2A2825',                              // --smoke
-  grid:        { vertLines: { color: '#2A2825' }, horzLines: { color: '#2A2825' } },
+  background:  { type: 'solid', color: '#FFFFFF' },   // --bg-surface
+  textColor:   '#8A99AC',                              // --text-muted
+  borderColor: '#E3E8EF',                              // --border-subtle
+  grid:        { vertLines: { color: '#E3E8EF' }, horzLines: { color: '#E3E8EF' } },
 }
-export const UP   = '#2E8B57'   // --leaf
-export const DOWN = '#B8412C'   // --rust
-export const IVORY = '#F8F4E8'
-export const VINE  = '#0E5A3A'
+export const UP        = '#16A34A'   // --up
+export const DOWN      = '#DC2626'   // --down
+export const CROSSHAIR = '#46566B'   // --text-secondary
+const MUTED = '#8A99AC'              // --text-muted
+const GRID  = '#E3E8EF'              // --border-subtle
+
+const CROSSHAIR_OPTS = {
+  mode: CrosshairMode.Normal,
+  vertLine: { color: CROSSHAIR, labelBackgroundColor: CROSSHAIR },
+  horzLine: { color: CROSSHAIR, labelBackgroundColor: CROSSHAIR },
+}
 
 // ── Price Chart ───────────────────────────────────────────────────────────
 
@@ -33,7 +40,7 @@ export function PriceChart({ ohlcv, ta }) {
     const chart = createChart(containerRef.current, {
       layout:      CHART_THEME,
       grid:        CHART_THEME.grid,
-      crosshair:   { mode: CrosshairMode.Normal },
+      crosshair:   CROSSHAIR_OPTS,
       rightPriceScale: { borderColor: CHART_THEME.borderColor },
       timeScale:   {
         borderColor:     CHART_THEME.borderColor,
@@ -51,7 +58,7 @@ export function PriceChart({ ohlcv, ta }) {
     })
     candle.setData(ohlcv.map(d => ({ time: d.time, open: d.open, high: d.high, low: d.low, close: d.close })))
 
-    const smaColors = { sma20: IVORY, sma50: '#A8A398', sma200: VINE }
+    const smaColors = { sma20: CROSSHAIR, sma50: MUTED, sma200: UP }
     for (const [key, color] of Object.entries(smaColors)) {
       if (ta?.[key]?.length) {
         const s = chart.addLineSeries({ color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false })
@@ -60,7 +67,7 @@ export function PriceChart({ ohlcv, ta }) {
     }
 
     if (ta?.bb_upper?.length && ta?.bb_lower?.length) {
-      const bbOpts = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false, lineStyle: 2, color: '#2A2825' }
+      const bbOpts = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false, lineStyle: 2, color: GRID }
       chart.addLineSeries(bbOpts).setData(ta.bb_upper)
       chart.addLineSeries(bbOpts).setData(ta.bb_lower)
     }
@@ -85,7 +92,7 @@ export function RSIChart({ rsiData }) {
     const chart = createChart(ref.current, {
       layout:   CHART_THEME,
       grid:     CHART_THEME.grid,
-      crosshair: { mode: CrosshairMode.Normal },
+      crosshair: CROSSHAIR_OPTS,
       rightPriceScale: {
         borderColor: CHART_THEME.borderColor,
         scaleMargins: { top: 0.1, bottom: 0.1 },
@@ -96,7 +103,7 @@ export function RSIChart({ rsiData }) {
       height: 110,
     })
 
-    const line = chart.addLineSeries({ color: IVORY, lineWidth: 1.5, priceLineVisible: false })
+    const line = chart.addLineSeries({ color: CROSSHAIR, lineWidth: 1.5, priceLineVisible: false })
     line.setData(rsiData)
     chart.priceScale('right').applyOptions({ autoScale: false, minimum: 0, maximum: 100 })
 
@@ -126,7 +133,7 @@ export function VolumeChart({ ohlcv, volSma20 }) {
     const chart = createChart(ref.current, {
       layout:   CHART_THEME,
       grid:     CHART_THEME.grid,
-      crosshair: { mode: CrosshairMode.Normal },
+      crosshair: CROSSHAIR_OPTS,
       rightPriceScale: { borderColor: CHART_THEME.borderColor },
       timeScale: { borderColor: CHART_THEME.borderColor, timeVisible: true, secondsVisible: false },
       width:  ref.current.clientWidth,
@@ -140,11 +147,11 @@ export function VolumeChart({ ohlcv, volSma20 }) {
     }).setData(ohlcv.map(d => ({
       time:  d.time,
       value: d.volume,
-      color: d.close >= d.open ? `${UP}60` : `${DOWN}60`,
+      color: d.close >= d.open ? 'rgba(22, 163, 74, 0.45)' : 'rgba(220, 38, 38, 0.45)',
     })))
 
     if (volSma20?.length) {
-      chart.addLineSeries({ color: IVORY, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }).setData(volSma20)
+      chart.addLineSeries({ color: CROSSHAIR, lineWidth: 1, priceLineVisible: false, lastValueVisible: false }).setData(volSma20)
     }
 
     chart.timeScale().fitContent()
@@ -162,12 +169,12 @@ export function ChartLegend() {
   return (
     <div className="flex flex-wrap gap-4 pb-2 pt-1 px-1">
       {[
-        { color: IVORY,   label: 'SMA 20' },
-        { color: '#A8A398', label: 'SMA 50' },
-        { color: VINE,    label: 'SMA 200' },
-        { color: '#2A2825', label: 'BB BANDS', dashed: true },
+        { color: CROSSHAIR, label: 'SMA 20' },
+        { color: MUTED,     label: 'SMA 50' },
+        { color: UP,        label: 'SMA 200' },
+        { color: GRID,      label: 'BB BANDS', dashed: true },
       ].map(({ color, label, dashed }) => (
-        <div key={label} className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-mute">
+        <div key={label} className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-muted">
           <div className="w-4 h-px" style={{ background: color, borderTop: dashed ? '1px dashed' : 'none' }} />
           {label}
         </div>

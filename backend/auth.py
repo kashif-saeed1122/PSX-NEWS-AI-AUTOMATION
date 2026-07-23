@@ -27,7 +27,8 @@ from db.models import User
 
 # ─── Config ───────────────────────────────────────────────────────
 
-SECRET_KEY    = os.getenv("JWT_SECRET_KEY", "psx-dashboard-secret-2025")
+# Accept both names: render.yaml / worker/index.js provision JWT_SECRET
+SECRET_KEY    = os.getenv("JWT_SECRET_KEY") or os.getenv("JWT_SECRET") or "psx-dashboard-secret-2025"
 ALGORITHM     = "HS256"
 TOKEN_HOURS   = 8
 ADMIN_USER    = os.getenv("ADMIN_USERNAME", "admin")
@@ -249,5 +250,17 @@ def require_admin(user: User = Depends(current_user)) -> User:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Admin access required.",
+        )
+    return user
+
+
+def require_best_picks(user: User = Depends(current_user)) -> User:
+    """Dependency — gate the 'best stocks to invest' screener. Admins always
+    have access; an admin can also grant specific users via
+    users.can_view_best_picks."""
+    if not (getattr(user, "is_admin", False) or getattr(user, "can_view_best_picks", False)):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Best-picks access required — ask an admin to enable it for your account.",
         )
     return user

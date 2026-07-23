@@ -38,6 +38,7 @@ from backend.auth import (
     hash_password,
     make_token,
     require_admin,
+    require_best_picks,
     require_tier,
     verify_password,
 )
@@ -46,6 +47,7 @@ from db.models import Payment, Subscription, User
 from db import reads
 from db.repository import safe, save_posts
 from backend import llm
+from backend import screener
 
 app = FastAPI(title="PSX Dashboard API", version="2.0.0")
 
@@ -177,7 +179,9 @@ def me(user: User = Depends(current_user)):
         "phone":    user.phone,
         "tier":     user.tier,
         "is_admin": bool(user.is_admin),
-        "usage":    llm.usage_summary(user),
+        "can_view_best_picks": bool(getattr(user, "can_view_best_picks", False)),
+        "usage":       llm.usage_summary(user),
+        "daily_usage": llm.daily_usage(user),
         "subscription": {
             "tier":       sub.tier,
             "status":     sub.status,
@@ -456,6 +460,7 @@ def admin_list_users(admin: User = Depends(require_admin)):
                     "phone":        u.phone,
                     "tier":         u.tier,
                     "is_admin":     bool(u.is_admin),
+                    "can_view_best_picks": bool(getattr(u, "can_view_best_picks", False)),
                     "llm_provider": u.llm_provider,
                     "llm_model":    u.llm_model,
                     "usage":        llm.usage_counts(u.id),
@@ -592,13 +597,20 @@ def add_favorite(symbol: str, user: User = Depends(current_user)):
             try:
                 session.commit()
             except IntegrityError:
-                session.rollback()
+                session.rollback()   # raced with another insert — fine, it exists now
         if not session.get(Watchlist, (user.id, symbol)):
             session.add(Watchlist(user_id=user.id, symbol=symbol))
             try:
                 session.commit()
             except IntegrityError:
+                session.rollback()   # already favorited — idempotent
+            except Exception as exc:
                 session.rollback()
+                raise HTTPException(500, f"Could not save favorite: {exc}")
+        # Don't report success on a silent failure: confirm the row actually
+        # persisted (e.g. the FK placeholder insert could have been rolled back).
+        if not session.get(Watchlist, (user.id, symbol)):
+            raise HTTPException(500, f"Favorite for {symbol} did not persist.")
         return {"status": "ok", "symbol": symbol}
 
 
@@ -612,6 +624,344 @@ def remove_favorite(symbol: str, user: User = Depends(current_user)):
             session.delete(row)
             session.commit()
         return {"status": "ok", "symbol": symbol}
+
+
+# ── PER-STOCK RUN CONFIG ──────────────────────────────────────────
+
+class StockConfigBody(BaseModel):
+    candle_months:        Optional[int]  = 3       # 1 | 3 | 6 | 12
+    include_nccpl:        Optional[bool] = True
+    include_sector_peers: Optional[bool] = True
+    news_sources:         Optional[List[str]] = None
+
+
+def _norm_months(m) -> int:
+    return m if m in (1, 3, 6, 12) else 3
+
+
+@app.get("/stocks/{symbol}/config")
+def get_stock_config(symbol: str, user: User = Depends(current_user)):
+    """A user's saved evaluation prefs for a stock (pre-fills the config drawer)."""
+    from db.models import StockRunConfig
+    sym = symbol.upper().strip()
+    with SessionLocal() as session:
+        row = session.get(StockRunConfig, (user.id, sym))
+    if not row:
+        return {"symbol": sym, "candle_months": 3, "include_nccpl": True,
+                "include_sector_peers": True, "news_sources": [], "saved": False}
+    return {
+        "symbol": sym, "candle_months": row.candle_months,
+        "include_nccpl": row.include_nccpl, "include_sector_peers": row.include_sector_peers,
+        "news_sources": row.news_sources or [], "saved": True,
+    }
+
+
+@app.put("/stocks/{symbol}/config")
+def put_stock_config(symbol: str, body: StockConfigBody, user: User = Depends(current_user)):
+    from db.models import StockRunConfig, Stock
+    sym = symbol.upper().strip()
+    if not sym:
+        raise HTTPException(400, "Symbol required.")
+    months = _norm_months(body.candle_months)
+    with SessionLocal() as session:
+        if not session.get(Stock, sym):
+            session.add(Stock(symbol=sym, company="", sector="", listed_in=[]))
+            try:
+                session.commit()
+            except Exception:
+                session.rollback()
+        row = session.get(StockRunConfig, (user.id, sym))
+        if row:
+            row.candle_months        = months
+            row.include_nccpl        = bool(body.include_nccpl)
+            row.include_sector_peers = bool(body.include_sector_peers)
+            row.news_sources         = body.news_sources or []
+        else:
+            session.add(StockRunConfig(
+                user_id=user.id, symbol=sym, candle_months=months,
+                include_nccpl=bool(body.include_nccpl),
+                include_sector_peers=bool(body.include_sector_peers),
+                news_sources=body.news_sources or [],
+            ))
+        session.commit()
+    return {"status": "ok", "symbol": sym, "candle_months": months}
+
+
+@app.get("/stocks/{symbol}/news-options")
+def stock_news_options(symbol: str, company: str = Query(""), days: int = Query(7),
+                       user: User = Depends(current_user)):
+    """Already-fetched articles relevant to a stock, WITH ids, so the user can
+    hand-pick which news a selected-run should consider for this symbol."""
+    sym = symbol.upper().strip()
+    arts = reads.news_for_symbol(sym, company, days=max(1, min(30, days)))
+    return {"symbol": sym, "articles": arts, "total": len(arts)}
+
+
+# ── SELECTED-STOCKS EVALUATION RUN (≤20) + DRAFT POSTS ────────────
+
+SELECTED_POST_SYSTEM = """You are an expert financial content writer for Pakistan Stock Exchange (PSX) audiences.
+You are given a set of already-analysed per-stock trading verdicts. Turn them into ready-to-publish posts for four channels.
+
+Rules:
+- Use ONLY the numbers/verdicts provided — never invent prices, targets or tickers.
+- Confident, plain-language, PKR currency. Always end each post with a one-line risk disclaimer.
+- Return ONLY valid JSON with exactly these keys: facebook, free_whatsapp, paid_whatsapp, comprehensive.
+
+Channel briefs:
+- facebook: public teaser. NO specific tickers or prices. Sector hints + sentiment + a CTA to join the WhatsApp channel.
+- free_whatsapp: the top 2-3 BUY ideas, entry zone only (no targets / stop-loss).
+- paid_whatsapp: every BUY/AVOID with entry range, target, stop-loss, confidence and a one-line rationale.
+- comprehensive: long-form rundown of every verdict with the reasoning."""
+
+
+def _compose_selected_posts(verdicts: list[dict], provider: str, model: str) -> dict:
+    """Compose the 4 channel drafts from COMPACT verdicts only (never raw candles
+    or full news) — this is the context-length safeguard for ≤20-stock runs."""
+    import json as _json
+    lines = []
+    for v in verdicts:
+        p = v.get("prediction") or {}
+        compact = {k: p.get(k) for k in (
+            "signal", "confidence", "entry_low", "entry_high", "target1", "target2",
+            "stop_loss", "holding_period", "thesis", "summary", "reason", "risk",
+        ) if p.get(k) is not None}
+        lines.append(f"{v.get('symbol')} [{v.get('sector','')}]: {_json.dumps(compact, ensure_ascii=False)}")
+    user_prompt = "VERDICTS:\n" + "\n".join(lines) + "\n\nWrite the four channel posts now as JSON."
+    bundle: dict = {}
+    try:
+        bundle, _tok = llm.complete_json(provider, model, SELECTED_POST_SYSTEM, user_prompt,
+                                         temperature=0.5, max_tokens=2200)
+    except Exception as exc:
+        bundle = {"error": str(exc)}
+    for k in ("facebook", "free_whatsapp", "paid_whatsapp", "comprehensive"):
+        bundle.setdefault(k, "")
+    return bundle
+
+
+class SelectedStockCfg(BaseModel):
+    symbol:               str
+    candle_months:        Optional[int]  = 3
+    include_nccpl:        Optional[bool] = True
+    include_sector_peers: Optional[bool] = True
+    article_ids:          Optional[List[int]] = None   # hand-picked news; None/empty = auto-match
+
+
+class SelectedRunRequest(BaseModel):
+    stocks:      List[SelectedStockCfg]
+    save_config: Optional[bool] = True   # persist per-stock prefs for next time
+
+
+@app.post("/runs/selected")
+async def run_selected(req: SelectedRunRequest, user: User = Depends(require_tier("pro"))):
+    """Evaluate up to 20 user-selected stocks (one bounded LLM call each, in
+    parallel) using existing DB data, then compose draft channel posts from the
+    compact verdicts. Nothing is published — drafts are saved for review."""
+    if not req.stocks:
+        raise HTTPException(400, "Select at least one stock.")
+    if len(req.stocks) > 20:
+        raise HTTPException(400, "A selected run is limited to 20 stocks per run.")
+    llm.enforce_and_count(user, "selected")   # monthly 'selected' quota (one per run)
+    provider, model = llm.resolve_llm(user)
+    loop = asyncio.get_event_loop()
+
+    # Dedupe + normalise per-stock config.
+    from db.models import StockRunConfig, SelectedRun, Stock
+    seen: set = set()
+    stocks: list = []
+    for sc in req.stocks:
+        sym = (sc.symbol or "").upper().strip()
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        stocks.append((sym, sc))
+    symbols = [s for s, _ in stocks]
+    if not symbols:
+        raise HTTPException(400, "No valid symbols.")
+
+    all_recent_news = reads.recent_news_flat(days=2)
+    psx_data: dict = {}
+    try:
+        psx_data = reads.psx_portal_dict()
+    except Exception:
+        pass
+
+    # Persist per-stock prefs + build the run config snapshot.
+    config_snapshot: dict = {}
+    with SessionLocal() as session:
+        for sym, sc in stocks:
+            months = _norm_months(sc.candle_months)
+            config_snapshot[sym] = {
+                "candle_months":        months,
+                "include_nccpl":        bool(sc.include_nccpl),
+                "include_sector_peers": bool(sc.include_sector_peers),
+                "article_ids":          [int(i) for i in (sc.article_ids or []) if str(i).isdigit()],
+            }
+            if req.save_config:
+                if not session.get(Stock, sym):
+                    session.add(Stock(symbol=sym, company="", sector="", listed_in=[]))
+                    try:
+                        session.commit()
+                    except Exception:
+                        session.rollback()
+                row = session.get(StockRunConfig, (user.id, sym))
+                if row:
+                    row.candle_months        = months
+                    row.include_nccpl        = bool(sc.include_nccpl)
+                    row.include_sector_peers = bool(sc.include_sector_peers)
+                else:
+                    session.add(StockRunConfig(
+                        user_id=user.id, symbol=sym, candle_months=months,
+                        include_nccpl=bool(sc.include_nccpl),
+                        include_sector_peers=bool(sc.include_sector_peers),
+                    ))
+        if req.save_config:
+            try:
+                session.commit()
+            except Exception:
+                session.rollback()
+
+        run = SelectedRun(user_id=user.id, symbols=symbols, config=config_snapshot, status="running")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        run_uuid = run.id
+
+    # Resolve hand-picked articles per symbol → cfg for the evaluation engine.
+    cfgs: dict = {}
+    for sym in symbols:
+        snap = config_snapshot[sym]
+        picked = reads.articles_by_ids(snap["article_ids"]) if snap["article_ids"] else None
+        cfgs[sym] = {
+            "candle_months":        snap["candle_months"],
+            "include_nccpl":        snap["include_nccpl"],
+            "include_sector_peers": snap["include_sector_peers"],
+            "picked_articles":      picked,
+        }
+
+    _alog("")
+    _alog("#" * 72)
+    _alog(f"# SELECTED RUN — {len(symbols)} stock(s): {', '.join(symbols)}  (user={user.email})")
+    _alog("#" * 72)
+
+    # One bounded LLM call per stock, in parallel (context stays per-stock).
+    results = await asyncio.gather(*[
+        _analyze_one_deep(sym, all_recent_news, psx_data, provider, model, loop, cfg=cfgs[sym])
+        for sym in symbols
+    ])
+
+    verdicts: dict = {}
+    ok_list: list = []
+    for r in results:
+        sym = r.get("symbol")
+        sector = ((r.get("context") or {}).get("info") or {}).get("sector", "")
+        verdicts[sym] = {
+            "symbol":     sym,
+            "prediction": r.get("prediction"),
+            "sector":     sector,
+            "error":      r.get("error"),
+        }
+        if "prediction" in r:
+            ok_list.append({"symbol": sym, "prediction": r["prediction"], "sector": sector})
+
+    drafts = _compose_selected_posts(ok_list, provider, model) if ok_list else {}
+
+    with SessionLocal() as session:
+        run = session.get(SelectedRun, run_uuid)
+        if run:
+            run.verdicts = verdicts
+            run.drafts   = drafts
+            run.status   = "ok" if ok_list else "error"
+            run.error    = None if ok_list else "All stock evaluations failed."
+            session.commit()
+
+    _alog(f"# SELECTED RUN DONE — {len(ok_list)} ok, {len(symbols) - len(ok_list)} errored")
+    return {
+        "run_id":   str(run_uuid),
+        "verdicts": [verdicts[s] for s in symbols],
+        "drafts":   drafts,
+        "ok":       len(ok_list),
+        "errored":  len(symbols) - len(ok_list),
+    }
+
+
+@app.get("/runs/selected/{run_id}")
+def get_selected_run(run_id: str, user: User = Depends(current_user)):
+    import uuid as _uuid
+    from db.models import SelectedRun
+    try:
+        rid = _uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(400, "Bad run id.")
+    with SessionLocal() as session:
+        run = session.get(SelectedRun, rid)
+        if not run or run.user_id != user.id:
+            raise HTTPException(404, "Run not found.")
+        return {
+            "run_id":   str(run.id),
+            "run_at":   run.run_at.isoformat() if run.run_at else "",
+            "symbols":  run.symbols or [],
+            "config":   run.config or {},
+            "verdicts": list((run.verdicts or {}).values()),
+            "drafts":   run.drafts or {},
+            "status":   run.status,
+            "error":    run.error,
+        }
+
+
+class PublishDraftRequest(BaseModel):
+    channels: Optional[List[str]] = None   # None = all four
+
+
+@app.post("/runs/selected/{run_id}/publish")
+def publish_selected_drafts(run_id: str, req: PublishDraftRequest, user: User = Depends(require_tier("pro"))):
+    """Promote selected-run draft posts into the published `posts` table (what the
+    Distribution page renders). Sending to FB/WhatsApp is handled separately."""
+    import uuid as _uuid
+    from db.models import SelectedRun
+    try:
+        rid = _uuid.UUID(run_id)
+    except ValueError:
+        raise HTTPException(400, "Bad run id.")
+    allowed = {"facebook", "free_whatsapp", "paid_whatsapp", "comprehensive"}
+    with SessionLocal() as session:
+        run = session.get(SelectedRun, rid)
+        if not run or run.user_id != user.id:
+            raise HTTPException(404, "Run not found.")
+        drafts = run.drafts or {}
+    channels = [c for c in (req.channels or list(allowed)) if c in allowed]
+    to_publish = {c: drafts.get(c, "") for c in channels if drafts.get(c)}
+    if not to_publish:
+        raise HTTPException(400, "No draft content to publish for the requested channels.")
+    n = save_posts(to_publish, report_id=None)
+    return {"status": "ok", "published": list(to_publish.keys()), "rows": n}
+
+
+# ── BEST-STOCKS SCREENER (admin-only, grantable) ──────────────────
+
+@app.get("/best-picks")
+def best_picks(top_n: int = Query(15), user: User = Depends(require_best_picks)):
+    """Composite-ranked best stocks to invest — Conventional + Shariah lists with
+    a per-factor breakdown and a sector-concentration flag. Admin-only (or granted)."""
+    try:
+        return screener.screen(top_n=max(1, min(50, top_n)))
+    except Exception as exc:
+        raise HTTPException(500, f"Screener failed: {exc}")
+
+
+class SetBestPicksRequest(BaseModel):
+    enabled: bool
+
+
+@app.post("/admin/users/{user_id}/best-picks")
+def admin_set_best_picks(user_id: str, req: SetBestPicksRequest, admin: User = Depends(require_admin)):
+    """Grant or revoke a user's access to the best-stocks screener."""
+    with SessionLocal() as session:
+        u = get_user_by_id(session, user_id)
+        if not u:
+            raise HTTPException(404, "User not found.")
+        u.can_view_best_picks = bool(req.enabled)
+        session.commit()
+        return {"status": "ok", "user_id": str(u.id), "can_view_best_picks": u.can_view_best_picks}
 
 
 # ── DATA STATUS ───────────────────────────────────────────────────
@@ -1057,6 +1407,20 @@ async def pipeline_run(token: str = Query(...), mode: str = Query("full")):
         raise HTTPException(402, "Running the pipeline requires the PRO tier.")
     if mode not in ("full", "data", "analyze"):
         raise HTTPException(400, "mode must be full | data | analyze")
+
+    # Per-user daily rate limit: heavy AI runs (full/analyze) and raw data
+    # fetches are metered separately so users can't fire the pipeline at will.
+    # Admins are exempt (handled inside enforce_and_count_daily).
+    uid = payload.get("sub")
+    if uid:
+        with SessionLocal() as _s:
+            _user = get_user_by_id(_s, uid)
+            if _user:
+                _s.expunge(_user)
+        if _user:
+            kind = {"full": "full_run", "analyze": "full_run", "data": "data_fetch"}[mode]
+            llm.enforce_and_count_daily(_user, kind)   # raises 429 at the cap
+
     global _pipeline_lock
     if _pipeline_lock:
         raise HTTPException(409, "Pipeline already running")
@@ -1435,10 +1799,17 @@ def _get_stock_call_history(symbol: str) -> str:
     return reads.stock_call_history_text(symbol)
 
 
-async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, provider: str, model: str, loop) -> dict:
+async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, provider: str, model: str, loop, cfg: dict | None = None) -> dict:
     """
     Deep 10-step trader analysis for a single symbol. Shared by the batch
-    screener and the Stock Deep-Dive page.
+    screener, the Stock Deep-Dive page, and the selected-stocks run.
+
+    `cfg` (optional) carries per-stock overrides saved/selected by the user:
+      {candle_months:int, include_nccpl:bool, include_sector_peers:bool,
+       picked_articles:list|None}
+    When `picked_articles` is provided, those are used as the stock-specific
+    news instead of auto-matching headlines. Defaults reproduce the legacy
+    behaviour (3-month candles, NCCPL + sector peers on, auto-matched news).
 
     On success returns:
       {symbol, prediction, context:{ta_summary, info}, evidence:{...}}
@@ -1446,9 +1817,14 @@ async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, 
     (stock-specific + market news, NCCPL/FIPI lines, sector snapshot,
     rolling-store signals, recent candles) so the UI can show the work.
     """
+    cfg = cfg or {}
+    candle_months       = cfg.get("candle_months", 3)
+    include_nccpl       = cfg.get("include_nccpl", True)
+    include_sector      = cfg.get("include_sector_peers", True)
+    picked_articles     = cfg.get("picked_articles")  # None = auto-match
     try:
         from stock_data import get_analysis_context
-        ctx = await loop.run_in_executor(None, lambda: get_analysis_context(symbol))
+        ctx = await loop.run_in_executor(None, lambda: get_analysis_context(symbol, candle_months))
         if "error" in ctx:
             return {"symbol": symbol, "error": ctx["error"]}
 
@@ -1469,16 +1845,19 @@ async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, 
         def _val(k): return ta_s.get(k, "N/A")
 
         # ── News (structured + formatted) ─────────────────────────
-        stock_articles, market_articles = _match_stock_news(all_recent_news, symbol, company)
+        _matched_stock, market_articles = _match_stock_news(all_recent_news, symbol, company)
+        # If the user hand-picked articles for this stock, honour that selection;
+        # otherwise fall back to the auto-matched headlines.
+        stock_articles = picked_articles if picked_articles is not None else _matched_stock
         stock_section  = "\n".join(f"- [{a['source']}] {a['title']}" for a in stock_articles[:8])  or "None found for this symbol today."
         market_section = "\n".join(f"- [{a['source']}] {a['title']}" for a in market_articles[:12]) or "No macro news today."
 
-        # ── NCCPL insider + FIPI ──────────────────────────────────
-        nccpl_lines   = _get_nccpl_for_symbol(symbol)
-        nccpl_section = "\n".join(nccpl_lines)
+        # ── NCCPL insider + FIPI (toggleable) ─────────────────────
+        nccpl_lines   = _get_nccpl_for_symbol(symbol) if include_nccpl else []
+        nccpl_section = "\n".join(nccpl_lines) or ("Omitted by config." if not include_nccpl else "No insider/FIPI signals on record.")
 
-        # ── Sector peer comparison ────────────────────────────────
-        sector_section = _get_sector_peers_context(symbol, sector, psx_data)
+        # ── Sector peer comparison (toggleable) ───────────────────
+        sector_section = _get_sector_peers_context(symbol, sector, psx_data) if include_sector else "Omitted by config."
 
         # ── Price history signals ─────────────────────────────────
         ph_section = _get_ph_signals_text(symbol)
@@ -1502,7 +1881,9 @@ async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, 
         if info.get("market_cap"): fund_lines.append(f"Market Cap    : PKR {round(info['market_cap']/1e9,1)}B")
         fund_section = "\n".join(fund_lines) or "Not available (yfinance gap for PSX)"
 
-        candles = tail[-15:]
+        # Feed the full configured candle window (no more hardcoded 15-candle cap);
+        # get_analysis_context already sized & hard-capped `tail` per candle_months.
+        candles = tail
         candle_lines = "\n".join(
             f"  {c['time']} O:{c['open']} H:{c['high']} L:{c['low']} C:{c['close']} V:{c['volume']}"
             for c in candles
@@ -1519,7 +1900,7 @@ async def _analyze_one_deep(symbol: str, all_recent_news: list, psx_data: dict, 
             f"vsSMA20/50/200={_ab('above_sma20')}/{_ab('above_sma50')}/{_ab('above_sma200')}"
         )
         _alog(f"  rolling sig : {ph_section.splitlines()[0] if ph_section else 'n/a'}")
-        _alog(f"  candles fed : {len(candles)} daily candles (6-month yfinance window)")
+        _alog(f"  candles fed : {len(candles)} daily candles ({candle_months}-month window)")
         _alog(f"  news considered: {len(stock_articles)} stock-specific + {len(market_articles)} macro")
         for a in stock_articles[:8]:
             _alog(f"      • [{a.get('source','')}] {a.get('title','')}")

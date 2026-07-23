@@ -319,6 +319,97 @@ def recent_news_flat(days: int = 2) -> list[dict]:
     return out
 
 
+def _news_row_out(a) -> dict:
+    """Article shape (with id) for the per-stock news picker / id resolution."""
+    return {
+        "id":           a.id,
+        "source":       a.source,
+        "title":        a.title,
+        "summary":      a.summary or "",
+        "published_at": a.published_at.isoformat() if a.published_at else "",
+        "url":          a.url or "",
+    }
+
+
+def news_for_symbol(symbol: str, company: str = "", days: int = 7, limit: int = 40) -> list[dict]:
+    """Already-fetched articles relevant to a stock, for the per-stock news
+    picker. Matches on the companies[] tag, the ticker, or the company name in
+    the title/summary. Returns rows WITH their id so a selected-run can store
+    exactly which articles the user chose."""
+    sym = (symbol or "").upper().strip()
+    co  = (company or "").lower().split("(")[0].strip()
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    with SessionLocal() as session:
+        rows = (
+            session.query(NewsArticle)
+            .filter((NewsArticle.published_at.is_(None)) | (NewsArticle.published_at >= cutoff))
+            .order_by(NewsArticle.published_at.desc().nullslast(), NewsArticle.ingested_at.desc())
+            .limit(400)
+            .all()
+        )
+    out = []
+    for a in rows:
+        companies = [(c or "").upper() for c in (a.companies or [])]
+        hay = f"{a.title or ''} {a.summary or ''}".lower()
+        if (sym in companies
+                or sym.lower() in hay
+                or (co and len(co) >= 3 and co in hay)):
+            out.append(_news_row_out(a))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def articles_by_ids(ids: list[int]) -> list[dict]:
+    """Resolve a list of news_article ids to article dicts (for a run snapshot)."""
+    ids = [int(i) for i in (ids or []) if str(i).strip().isdigit()]
+    if not ids:
+        return []
+    with SessionLocal() as session:
+        rows = session.query(NewsArticle).filter(NewsArticle.id.in_(ids)).all()
+    return [_news_row_out(a) for a in rows]
+
+
+def latest_story_impacts(days: int = 7) -> dict:
+    """Net news-sentiment from the latest briefing's analysed stories, keyed by
+    company ticker and by sector. POSITIVE adds the story's impact magnitude,
+    NEGATIVE subtracts it. Used by the best-stocks screener's news factor.
+
+    Returns {"by_company": {SYM: score}, "by_sector": {sector_lower: score},
+             "overall": "BULLISH|BEARISH|..."}.
+    """
+    from db.models import NewsBriefing, NewsStory
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).date()
+    with SessionLocal() as session:
+        nb = (
+            session.query(NewsBriefing)
+            .order_by(NewsBriefing.briefing_date.desc())
+            .first()
+        )
+        if not nb:
+            return {"by_company": {}, "by_sector": {}, "overall": ""}
+        stale = bool(nb.briefing_date and nb.briefing_date < cutoff)
+        stories = session.query(NewsStory).filter(NewsStory.briefing_id == nb.id).all()
+        overall = nb.overall_sentiment or ""
+    by_company: dict = {}
+    by_sector: dict = {}
+    for s in stories:
+        mag = abs(int(s.impact_score or 0)) or 1
+        sign = 1 if s.impact == "POSITIVE" else (-1 if s.impact == "NEGATIVE" else 0)
+        val = sign * mag
+        if not val:
+            continue
+        for c in (s.companies or []):
+            k = (c or "").upper().strip()
+            if k:
+                by_company[k] = by_company.get(k, 0) + val
+        for sec in (s.sectors or []):
+            k = (sec or "").lower().strip()
+            if k:
+                by_sector[k] = by_sector.get(k, 0) + val
+    return {"by_company": by_company, "by_sector": by_sector, "overall": overall, "stale": stale}
+
+
 # ─── NCCPL (replaces 06/07 nccpl json files) ─────────────────────
 
 def _nccpl_rows(session, source: str):

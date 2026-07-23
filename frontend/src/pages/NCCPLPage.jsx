@@ -21,23 +21,17 @@ function fmtVal(v) {
 }
 
 const ACTION_STYLE = {
-  BUY:              'bg-emerald-900/50 text-emerald-300 border border-emerald-700/50',
-  SELL:             'bg-red-900/50 text-red-300 border border-red-700/50',
-  UNKNOWN:          'bg-slate-700/50 text-slate-400 border border-slate-600/50',
-  ACTIVITY_DETECTED:'bg-amber-900/30 text-amber-400 border border-amber-700/40',
+  BUY:              'bg-up-tint text-up',
+  SELL:             'bg-down-tint text-down',
+  UNKNOWN:          'bg-raised text-secondary',
+  ACTIVITY_DETECTED:'bg-warn-tint text-warn',
 }
 
 const STRENGTH_STYLE = {
-  VERY_HIGH: 'text-emerald-300 font-bold',
-  HIGH:      'text-emerald-400',
-  MEDIUM:    'text-amber-400',
-  LOW:       'text-slate-500',
-}
-
-const OI_SIGNAL = {
-  BULLISH: 'text-emerald-400',
-  BEARISH: 'text-red-400',
-  NEUTRAL: 'text-slate-400',
+  VERY_HIGH: 'text-up font-bold',
+  HIGH:      'text-up',
+  MEDIUM:    'text-warn',
+  LOW:       'text-muted',
 }
 
 // ── GIF Modal ──────────────────────────────────────────────────────────────
@@ -46,40 +40,40 @@ function GifModal({ gifUrl, title, onClose }) {
   if (!gifUrl) return null
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="relative bg-slate-900 border border-slate-700 rounded-xl shadow-2xl max-w-3xl w-full"
+        className="relative bg-surface border border-line rounded-xl shadow-[0_8px_24px_rgba(15,27,45,0.12)] max-w-3xl w-full"
         onClick={e => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-4 py-3 border-b border-slate-700">
+        <div className="flex items-center justify-between px-4 py-3 border-b border-line">
           <div>
-            <p className="text-white font-semibold text-sm">PSX Insider Disclosure Form</p>
-            <p className="text-slate-400 text-xs mt-0.5 truncate max-w-md">{title}</p>
+            <p className="text-primary font-semibold text-sm">PSX Insider Disclosure Form</p>
+            <p className="text-secondary text-xs mt-0.5 truncate max-w-md">{title}</p>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white transition-colors ml-4">
+          <button onClick={onClose} className="text-secondary hover:text-primary transition-colors ml-4">
             <X className="w-5 h-5" />
           </button>
         </div>
-        <div className="p-4 flex items-center justify-center min-h-[300px] bg-white/5 rounded-b-xl">
+        <div className="p-4 flex items-center justify-center min-h-[300px] bg-inset rounded-b-xl">
           <img
             src={gifUrl}
             alt="Disclosure form"
             className="max-w-full max-h-[70vh] object-contain rounded"
             onError={e => { e.target.style.display = 'none'; e.target.nextSibling.style.display = 'flex' }}
           />
-          <div className="hidden items-center gap-2 text-slate-400">
+          <div className="hidden items-center gap-2 text-secondary">
             <AlertCircle className="w-5 h-5" />
             <span className="text-sm">Could not load disclosure image</span>
           </div>
         </div>
-        <div className="px-4 py-2 border-t border-slate-800 text-center">
+        <div className="px-4 py-2 border-t border-line text-center">
           <a
             href={gifUrl}
             target="_blank"
             rel="noreferrer"
-            className="text-xs text-emerald-400 hover:text-emerald-300"
+            className="text-xs text-accent hover:text-accent-strong"
           >
             Open full image in browser
           </a>
@@ -119,7 +113,7 @@ function InsiderTab() {
   }
 
   if (loading) return (
-    <div className="flex items-center justify-center h-64 text-slate-400">
+    <div className="flex items-center justify-center h-64 text-secondary">
       <Loader2 className="w-6 h-6 animate-spin mr-2" /> Loading insider data…
     </div>
   )
@@ -134,19 +128,17 @@ function InsiderTab() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <p className="text-slate-400 text-sm">
+          <p className="text-secondary text-sm">
             {transactions.length} disclosures · last {data?.days_back || 7} days
             {data?.ocr_enabled && (
-              <span className="ml-2 text-xs bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 rounded px-2 py-0.5">
-                OCR ON
-              </span>
+              <span className="ml-2 chip chip-up">OCR ON</span>
             )}
           </p>
         </div>
         <button
           onClick={refresh}
           disabled={refreshing}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 hover:text-white text-sm transition-colors disabled:opacity-50"
+          className="btn text-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
           {refreshing ? 'Scraping…' : 'Refresh'}
@@ -154,7 +146,7 @@ function InsiderTab() {
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-900/20 border border-red-800/40 rounded-lg text-red-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-down-tint border border-danger rounded-lg text-danger text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
         </div>
       )}
@@ -163,25 +155,25 @@ function InsiderTab() {
       {(buys.length > 0 || sells.length > 0) && (
         <div className="flex flex-wrap gap-2">
           {buys.map(s => (
-            <div key={s.symbol} className="flex items-center gap-2 px-3 py-2 bg-emerald-900/30 border border-emerald-700/40 rounded-lg">
-              <TrendingUp className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+            <div key={s.symbol} className="flex items-center gap-2 px-3 py-2 bg-up-tint rounded-lg">
+              <TrendingUp className="w-4 h-4 text-up flex-shrink-0" />
               <div>
-                <span className="font-mono font-bold text-emerald-300 text-sm">{s.symbol}</span>
-                <span className="text-xs text-emerald-500 ml-1.5">{s.signal_strength}</span>
+                <span className="font-mono font-bold text-up text-sm">▲ {s.symbol}</span>
+                <span className="text-xs text-up ml-1.5">{s.signal_strength}</span>
                 {s.total_quantity > 0 && (
-                  <span className="text-xs text-slate-400 ml-1">· {fmt(s.total_quantity)} shares</span>
+                  <span className="text-xs text-secondary ml-1">· {fmt(s.total_quantity)} shares</span>
                 )}
               </div>
             </div>
           ))}
           {sells.map(s => (
-            <div key={s.symbol} className="flex items-center gap-2 px-3 py-2 bg-red-900/30 border border-red-700/40 rounded-lg">
-              <TrendingDown className="w-4 h-4 text-red-400 flex-shrink-0" />
+            <div key={s.symbol} className="flex items-center gap-2 px-3 py-2 bg-down-tint rounded-lg">
+              <TrendingDown className="w-4 h-4 text-down flex-shrink-0" />
               <div>
-                <span className="font-mono font-bold text-red-300 text-sm">{s.symbol}</span>
-                <span className="text-xs text-red-500 ml-1.5">{s.signal_strength}</span>
+                <span className="font-mono font-bold text-down text-sm">▼ {s.symbol}</span>
+                <span className="text-xs text-down ml-1.5">{s.signal_strength}</span>
                 {s.total_quantity > 0 && (
-                  <span className="text-xs text-slate-400 ml-1">· {fmt(s.total_quantity)} shares</span>
+                  <span className="text-xs text-secondary ml-1">· {fmt(s.total_quantity)} shares</span>
                 )}
               </div>
             </div>
@@ -191,71 +183,64 @@ function InsiderTab() {
 
       {/* Transactions table */}
       {transactions.length === 0 ? (
-        <div className="text-center py-12 text-slate-500">
+        <div className="text-center py-12 text-muted">
           <FileText className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p>No insider disclosures found in the last 7 days</p>
           <p className="text-xs mt-1">{data?.error || ''}</p>
         </div>
       ) : (
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto panel">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-slate-800">
+              <tr className="border-b border-line-strong bg-inset">
                 {['Date', 'Symbol', 'Company', 'Person / Role', 'Action', 'Shares', 'Price', 'Value', 'Signal', 'Form'].map(h => (
-                  <th key={h} className="px-3 py-2.5 text-left text-xs text-slate-500 font-medium whitespace-nowrap">{h}</th>
+                  <th key={h} className="px-3 py-2.5 text-left text-xs text-muted font-medium whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {transactions.map((tx, i) => {
-                const rowBg = tx.action === 'BUY'
-                  ? 'hover:bg-emerald-950/20'
-                  : tx.action === 'SELL'
-                    ? 'hover:bg-red-950/20'
-                    : 'hover:bg-slate-800/30'
-                return (
-                  <tr key={i} className={`border-b border-slate-800/50 transition-colors ${rowBg}`}>
-                    <td className="px-3 py-2.5 text-slate-400 text-xs whitespace-nowrap">{tx.date}</td>
-                    <td className="px-3 py-2.5 font-mono font-bold text-white">{tx.symbol}</td>
-                    <td className="px-3 py-2.5 text-slate-300 text-xs max-w-[140px] truncate">{tx.company}</td>
-                    <td className="px-3 py-2.5 text-xs">
-                      {tx.person
-                        ? <><span className="text-slate-200">{tx.person}</span><br/><span className="text-slate-500">{tx.role}</span></>
-                        : <span className="text-slate-500">{tx.role}</span>
-                      }
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span className={`text-xs px-2 py-0.5 rounded font-semibold ${ACTION_STYLE[tx.action] || ACTION_STYLE.UNKNOWN}`}>
-                        {tx.action}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-slate-300 text-xs text-right whitespace-nowrap">
-                      {tx.quantity > 0 ? fmt(tx.quantity) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-slate-300 text-xs text-right whitespace-nowrap">
-                      {tx.price > 0 ? `Rs ${tx.price.toFixed(2)}` : '—'}
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-slate-300 text-xs text-right whitespace-nowrap">
-                      {tx.value > 0 ? fmtVal(tx.value) : '—'}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span className={`text-xs font-semibold ${STRENGTH_STYLE[tx.signal_strength] || 'text-slate-500'}`}>
-                        {tx.signal_strength}
-                      </span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      {tx.gif_url ? (
-                        <button
-                          onClick={() => setModal({ gifUrl: tx.gif_url, title: tx.title })}
-                          className="flex items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 transition-colors"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> View
-                        </button>
-                      ) : '—'}
-                    </td>
-                  </tr>
-                )
-              })}
+              {transactions.map((tx, i) => (
+                <tr key={i} className="border-b border-line transition-colors hover:bg-raised">
+                  <td className="px-3 py-2.5 text-secondary text-xs whitespace-nowrap">{tx.date}</td>
+                  <td className="px-3 py-2.5 font-mono font-bold text-primary">{tx.symbol}</td>
+                  <td className="px-3 py-2.5 text-secondary text-xs max-w-[140px] truncate">{tx.company}</td>
+                  <td className="px-3 py-2.5 text-xs">
+                    {tx.person
+                      ? <><span className="text-primary">{tx.person}</span><br/><span className="text-muted">{tx.role}</span></>
+                      : <span className="text-muted">{tx.role}</span>
+                    }
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${ACTION_STYLE[tx.action] || ACTION_STYLE.UNKNOWN}`}>
+                      {tx.action}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-secondary text-xs text-right whitespace-nowrap">
+                    {tx.quantity > 0 ? fmt(tx.quantity) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-secondary text-xs text-right whitespace-nowrap">
+                    {tx.price > 0 ? `Rs ${tx.price.toFixed(2)}` : '—'}
+                  </td>
+                  <td className="px-3 py-2.5 font-mono text-secondary text-xs text-right whitespace-nowrap">
+                    {tx.value > 0 ? fmtVal(tx.value) : '—'}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <span className={`text-xs font-semibold ${STRENGTH_STYLE[tx.signal_strength] || 'text-muted'}`}>
+                      {tx.signal_strength}
+                    </span>
+                  </td>
+                  <td className="px-3 py-2.5">
+                    {tx.gif_url ? (
+                      <button
+                        onClick={() => setModal({ gifUrl: tx.gif_url, title: tx.title })}
+                        className="flex items-center gap-1 text-xs text-accent hover:text-accent-strong transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5" /> View
+                      </button>
+                    ) : '—'}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -263,13 +248,13 @@ function InsiderTab() {
 
       {/* Activity signals */}
       {activity.length > 0 && (
-        <div className="mt-4 p-3 bg-amber-900/10 border border-amber-800/30 rounded-lg">
-          <p className="text-xs text-amber-500 font-medium mb-2">
+        <div className="mt-4 p-3 bg-warn-tint rounded-lg">
+          <p className="text-xs text-warn font-medium mb-2">
             {activity.length} disclosures filed — direction unknown (OCR inconclusive or no GIF available)
           </p>
           {activity.map(s => (
-            <p key={s.symbol} className="text-xs text-slate-400">
-              <span className="font-mono text-slate-300">{s.symbol}</span>
+            <p key={s.symbol} className="text-xs text-secondary">
+              <span className="font-mono text-primary">{s.symbol}</span>
               {' — '}{s.company} · {s.transactions} filing(s)
             </p>
           ))}
@@ -277,7 +262,7 @@ function InsiderTab() {
       )}
 
       {data?.note && (
-        <p className="text-xs text-slate-600 italic">{data.note}</p>
+        <p className="text-xs text-muted italic">{data.note}</p>
       )}
 
       {modal && (
@@ -313,44 +298,44 @@ function ShortSellTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5">
-          <span className="text-xs text-slate-400">Date</span>
+        <div className="flex items-center gap-2 bg-surface border border-line-strong rounded-lg px-3 py-1.5">
+          <span className="text-xs text-muted">Date</span>
           <input
             type="date"
             value={date}
             onChange={e => setDate(e.target.value)}
-            className="bg-transparent text-slate-200 text-sm outline-none"
+            className="bg-transparent text-primary text-sm outline-none"
           />
         </div>
         <button
           onClick={() => load(date)}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 hover:text-white text-sm transition-colors disabled:opacity-50"
+          className="btn text-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Load
         </button>
         {data && (
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-muted">
             {records.length} symbols · {highShort.length} with &gt;5% short interest
           </span>
         )}
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-900/20 border border-red-800/40 rounded-lg text-red-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-down-tint border border-danger rounded-lg text-danger text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
         </div>
       )}
 
       {data?.error && !error && (
-        <div className="flex items-center gap-2 p-3 bg-amber-900/20 border border-amber-800/40 rounded-lg text-amber-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-warn-tint rounded-lg text-warn text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {data.error}
         </div>
       )}
 
       {loading && (
-        <div className="flex items-center justify-center h-32 text-slate-400">
+        <div className="flex items-center justify-center h-32 text-secondary">
           <Loader2 className="w-5 h-5 animate-spin mr-2" /> Downloading PDF…
         </div>
       )}
@@ -358,37 +343,37 @@ function ShortSellTab() {
       {!loading && records.length > 0 && (
         <>
           {highShort.length > 0 && (
-            <div className="p-3 bg-red-900/10 border border-red-800/30 rounded-lg">
-              <p className="text-xs text-red-400 font-medium mb-2">High short interest (&gt;5% of volume)</p>
+            <div className="p-3 bg-down-tint rounded-lg">
+              <p className="text-xs text-down font-medium mb-2">High short interest (&gt;5% of volume)</p>
               <div className="flex flex-wrap gap-2">
                 {highShort.slice(0, 10).map(r => (
-                  <div key={r.symbol} className="px-2 py-1 bg-red-900/30 border border-red-700/40 rounded text-xs">
-                    <span className="font-mono text-red-300 font-bold">{r.symbol}</span>
-                    <span className="text-red-500 ml-1">{r.pct_short}%</span>
+                  <div key={r.symbol} className="px-2 py-1 bg-surface border border-line rounded-full text-xs">
+                    <span className="font-mono text-down font-bold">{r.symbol}</span>
+                    <span className="text-down ml-1">▼ {r.pct_short}%</span>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto panel">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-800">
+                <tr className="border-b border-line-strong bg-inset">
                   {['Symbol', 'Company', 'Short Volume', 'Total Volume', 'Short %'].map(h => (
-                    <th key={h} className="px-3 py-2.5 text-left text-xs text-slate-500 font-medium">{h}</th>
+                    <th key={h} className="px-3 py-2.5 text-left text-xs text-muted font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {records.slice(0, 100).map((r, i) => (
-                  <tr key={i} className="border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
-                    <td className="px-3 py-2 font-mono font-bold text-white">{r.symbol}</td>
-                    <td className="px-3 py-2 text-slate-400 text-xs max-w-[180px] truncate">{r.company || '—'}</td>
-                    <td className="px-3 py-2 font-mono text-red-400 text-right">{fmt(r.short_volume)}</td>
-                    <td className="px-3 py-2 font-mono text-slate-400 text-right">{fmt(r.total_volume)}</td>
+                  <tr key={i} className="border-b border-line hover:bg-raised transition-colors">
+                    <td className="px-3 py-2 font-mono font-bold text-primary">{r.symbol}</td>
+                    <td className="px-3 py-2 text-secondary text-xs max-w-[180px] truncate">{r.company || '—'}</td>
+                    <td className="px-3 py-2 font-mono text-down text-right">{fmt(r.short_volume)}</td>
+                    <td className="px-3 py-2 font-mono text-secondary text-right">{fmt(r.total_volume)}</td>
                     <td className="px-3 py-2 text-right">
-                      <span className={`font-semibold text-xs ${r.pct_short >= 10 ? 'text-red-300' : r.pct_short >= 5 ? 'text-amber-400' : 'text-slate-400'}`}>
+                      <span className={`font-semibold text-xs ${r.pct_short >= 10 ? 'text-down' : r.pct_short >= 5 ? 'text-warn' : 'text-secondary'}`}>
                         {r.pct_short > 0 ? `${r.pct_short}%` : '—'}
                       </span>
                     </td>
@@ -401,13 +386,13 @@ function ShortSellTab() {
       )}
 
       {!loading && !error && records.length === 0 && data && !data.error && (
-        <div className="text-center py-12 text-slate-500">
+        <div className="text-center py-12 text-muted">
           <BarChart2 className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p>No short sell data found for {date}</p>
         </div>
       )}
 
-      <p className="text-xs text-slate-600 italic">
+      <p className="text-xs text-muted italic">
         High short interest = potential downward pressure, OR setup for a short squeeze rally.
         PSX files are published after market close (~18:00 PKT).
       </p>
@@ -441,44 +426,44 @@ function BlockTradesTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5">
-          <span className="text-xs text-slate-400">Date</span>
+        <div className="flex items-center gap-2 bg-surface border border-line-strong rounded-lg px-3 py-1.5">
+          <span className="text-xs text-muted">Date</span>
           <input
             type="date"
             value={date}
             onChange={e => setDate(e.target.value)}
-            className="bg-transparent text-slate-200 text-sm outline-none"
+            className="bg-transparent text-primary text-sm outline-none"
           />
         </div>
         <button
           onClick={() => load(date)}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 hover:text-white text-sm transition-colors disabled:opacity-50"
+          className="btn text-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Load
         </button>
         {data && (
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-muted">
             {records.length} trades · {largeBlocks.length} large blocks ≥ Rs 5M
           </span>
         )}
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-900/20 border border-red-800/40 rounded-lg text-red-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-down-tint border border-danger rounded-lg text-danger text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
         </div>
       )}
 
       {data?.error && !error && (
-        <div className="flex items-center gap-2 p-3 bg-amber-900/20 border border-amber-800/40 rounded-lg text-amber-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-warn-tint rounded-lg text-warn text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {data.error}
         </div>
       )}
 
       {loading && (
-        <div className="flex items-center justify-center h-32 text-slate-400">
+        <div className="flex items-center justify-center h-32 text-secondary">
           <Loader2 className="w-5 h-5 animate-spin mr-2" /> Downloading CSV…
         </div>
       )}
@@ -486,44 +471,44 @@ function BlockTradesTab() {
       {!loading && records.length > 0 && (
         <>
           {largeBlocks.length > 0 && (
-            <div className="p-3 bg-blue-900/10 border border-blue-800/30 rounded-lg">
-              <p className="text-xs text-blue-400 font-medium mb-2">Large institutional blocks ≥ Rs 5M</p>
+            <div className="p-3 bg-info-tint rounded-lg">
+              <p className="text-xs text-info font-medium mb-2">Large institutional blocks ≥ Rs 5M</p>
               <div className="flex flex-wrap gap-2">
                 {largeBlocks.slice(0, 10).map((r, i) => (
-                  <div key={i} className="px-2 py-1 bg-blue-900/30 border border-blue-700/40 rounded text-xs">
-                    <span className="font-mono text-blue-300 font-bold">{r.symbol}</span>
-                    <span className="text-blue-500 ml-1">{fmtVal(r.value)}</span>
+                  <div key={i} className="px-2 py-1 bg-surface border border-line rounded-full text-xs">
+                    <span className="font-mono text-info font-bold">{r.symbol}</span>
+                    <span className="text-info ml-1">{fmtVal(r.value)}</span>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto panel">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-800">
+                <tr className="border-b border-line-strong bg-inset">
                   {['Symbol', 'Company', 'Volume', 'Rate', 'Value', 'Members (Buy/Sell)', 'Settle Date'].map(h => (
-                    <th key={h} className="px-3 py-2.5 text-left text-xs text-slate-500 font-medium">{h}</th>
+                    <th key={h} className="px-3 py-2.5 text-left text-xs text-muted font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {records.slice(0, 100).map((r, i) => (
-                  <tr key={i} className="border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
-                    <td className="px-3 py-2 font-mono font-bold text-white">{r.symbol}</td>
-                    <td className="px-3 py-2 text-slate-400 text-xs max-w-[160px] truncate">{r.company || '—'}</td>
-                    <td className="px-3 py-2 font-mono text-slate-300 text-right">{fmt(r.volume)}</td>
-                    <td className="px-3 py-2 font-mono text-slate-300 text-right">
+                  <tr key={i} className="border-b border-line hover:bg-raised transition-colors">
+                    <td className="px-3 py-2 font-mono font-bold text-primary">{r.symbol}</td>
+                    <td className="px-3 py-2 text-secondary text-xs max-w-[160px] truncate">{r.company || '—'}</td>
+                    <td className="px-3 py-2 font-mono text-secondary text-right">{fmt(r.volume)}</td>
+                    <td className="px-3 py-2 font-mono text-secondary text-right">
                       {r.rate > 0 ? `Rs ${r.rate.toFixed(2)}` : '—'}
                     </td>
                     <td className="px-3 py-2 font-mono text-right">
-                      <span className={r.value >= 5_000_000 ? 'text-blue-300 font-semibold' : 'text-slate-300'}>
+                      <span className={r.value >= 5_000_000 ? 'text-info font-semibold' : 'text-secondary'}>
                         {fmtVal(r.value)}
                       </span>
                     </td>
-                    <td className="px-3 py-2 text-xs text-slate-500 max-w-[160px] truncate">{r.members || '—'}</td>
-                    <td className="px-3 py-2 text-xs text-slate-500">{r.settle || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-muted max-w-[160px] truncate">{r.members || '—'}</td>
+                    <td className="px-3 py-2 text-xs text-muted">{r.settle || '—'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -533,13 +518,13 @@ function BlockTradesTab() {
       )}
 
       {!loading && !error && records.length === 0 && data && !data.error && (
-        <div className="text-center py-12 text-slate-500">
+        <div className="text-center py-12 text-muted">
           <Building2 className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p>No block trades found for {date}</p>
         </div>
       )}
 
-      <p className="text-xs text-slate-600 italic">
+      <p className="text-xs text-muted italic">
         OMTS = Off-Market Transaction System. Large block trades signal institutional accumulation/distribution.
         Published after market close by PSX.
       </p>
@@ -574,44 +559,44 @@ function FuturesOITab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2 bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5">
-          <span className="text-xs text-slate-400">Date</span>
+        <div className="flex items-center gap-2 bg-surface border border-line-strong rounded-lg px-3 py-1.5">
+          <span className="text-xs text-muted">Date</span>
           <input
             type="date"
             value={date}
             onChange={e => setDate(e.target.value)}
-            className="bg-transparent text-slate-200 text-sm outline-none"
+            className="bg-transparent text-primary text-sm outline-none"
           />
         </div>
         <button
           onClick={() => load(date)}
           disabled={loading}
-          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 hover:text-white text-sm transition-colors disabled:opacity-50"
+          className="btn text-sm"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           Load
         </button>
         {data && (
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-muted">
             {records.length} contracts · {risingOI.length} rising OI · {fallingOI.length} falling
           </span>
         )}
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 p-3 bg-red-900/20 border border-red-800/40 rounded-lg text-red-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-down-tint border border-danger rounded-lg text-danger text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {error}
         </div>
       )}
 
       {data?.error && !error && (
-        <div className="flex items-center gap-2 p-3 bg-amber-900/20 border border-amber-800/40 rounded-lg text-amber-400 text-sm">
+        <div className="flex items-center gap-2 p-3 bg-warn-tint rounded-lg text-warn text-sm">
           <AlertCircle className="w-4 h-4 flex-shrink-0" /> {data.error}
         </div>
       )}
 
       {loading && (
-        <div className="flex items-center justify-center h-32 text-slate-400">
+        <div className="flex items-center justify-center h-32 text-secondary">
           <Loader2 className="w-5 h-5 animate-spin mr-2" /> Downloading XLS…
         </div>
       )}
@@ -619,45 +604,45 @@ function FuturesOITab() {
       {!loading && records.length > 0 && (
         <>
           {risingOI.length > 0 && (
-            <div className="p-3 bg-emerald-900/10 border border-emerald-800/30 rounded-lg">
-              <p className="text-xs text-emerald-400 font-medium mb-2">
+            <div className="p-3 bg-up-tint rounded-lg">
+              <p className="text-xs text-up font-medium mb-2">
                 Most active contracts — top {Math.min(risingOI.length, 10)} by OI volume
               </p>
               <div className="flex flex-wrap gap-2">
                 {risingOI.slice(0, 12).map((r, i) => (
-                  <div key={i} className="px-2 py-1 bg-emerald-900/30 border border-emerald-700/40 rounded text-xs">
-                    <span className="font-mono text-emerald-300 font-bold">{r.symbol}</span>
-                    <span className="text-slate-400 ml-1">{r.contract}</span>
-                    <span className="text-emerald-500 ml-1">{fmt(r.oi_contracts)} lots</span>
+                  <div key={i} className="px-2 py-1 bg-surface border border-line rounded-full text-xs">
+                    <span className="font-mono text-up font-bold">{r.symbol}</span>
+                    <span className="text-secondary ml-1">{r.contract}</span>
+                    <span className="text-up ml-1">{fmt(r.oi_contracts)} lots</span>
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto panel">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-slate-800">
+                <tr className="border-b border-line-strong bg-inset">
                   {['Symbol', 'Contract', 'OI Contracts', 'OI Volume', 'OI Value', '% Float'].map(h => (
-                    <th key={h} className="px-3 py-2.5 text-left text-xs text-slate-500 font-medium">{h}</th>
+                    <th key={h} className="px-3 py-2.5 text-left text-xs text-muted font-medium">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
                 {records.slice(0, 60).map((r, i) => (
-                  <tr key={i} className="border-b border-slate-800/50 hover:bg-slate-800/30 transition-colors">
-                    <td className="px-3 py-2 font-mono font-bold text-white">{r.symbol}</td>
-                    <td className="px-3 py-2 text-slate-400 text-xs">{r.contract || '—'}</td>
-                    <td className="px-3 py-2 font-mono text-slate-300 text-right">{fmt(r.oi_contracts)}</td>
-                    <td className="px-3 py-2 font-mono text-slate-300 text-right">{fmt(r.open_interest)}</td>
+                  <tr key={i} className="border-b border-line hover:bg-raised transition-colors">
+                    <td className="px-3 py-2 font-mono font-bold text-primary">{r.symbol}</td>
+                    <td className="px-3 py-2 text-secondary text-xs">{r.contract || '—'}</td>
+                    <td className="px-3 py-2 font-mono text-secondary text-right">{fmt(r.oi_contracts)}</td>
+                    <td className="px-3 py-2 font-mono text-secondary text-right">{fmt(r.open_interest)}</td>
                     <td className="px-3 py-2 font-mono text-right">
-                      <span className={r.oi_value >= 100_000_000 ? 'text-emerald-300 font-semibold' : 'text-slate-300'}>
+                      <span className={r.oi_value >= 100_000_000 ? 'text-up font-semibold' : 'text-secondary'}>
                         {fmtVal(r.oi_value)}
                       </span>
                     </td>
                     <td className="px-3 py-2 text-right">
-                      <span className={r.pct_freefloat >= 5 ? 'text-amber-400 font-semibold' : 'text-slate-500'}>
+                      <span className={r.pct_freefloat >= 5 ? 'text-warn font-semibold' : 'text-muted'}>
                         {r.pct_freefloat > 0 ? `${r.pct_freefloat}%` : '—'}
                       </span>
                     </td>
@@ -670,13 +655,13 @@ function FuturesOITab() {
       )}
 
       {!loading && !error && records.length === 0 && data && !data.error && (
-        <div className="text-center py-12 text-slate-500">
+        <div className="text-center py-12 text-muted">
           <Layers className="w-10 h-10 mx-auto mb-3 opacity-30" />
           <p>No futures OI data found for {date}</p>
         </div>
       )}
 
-      <p className="text-xs text-slate-600 italic">
+      <p className="text-xs text-muted italic">
         OI = Open Interest (number of outstanding futures contracts). High OI = active institutional positioning.
         % Float shows what fraction of free-float shares are held in futures. Published by PSX after market close.
       </p>
@@ -699,14 +684,14 @@ export default function NCCPLPage() {
   return (
     <div className="h-full flex flex-col">
       {/* Page header */}
-      <div className="px-6 py-5 border-b border-slate-800 flex-shrink-0">
+      <div className="pb-5 border-b border-line flex-shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 bg-blue-600/20 border border-blue-600/40 rounded-lg flex items-center justify-center">
-            <BarChart2 className="w-4 h-4 text-blue-400" />
+          <div className="w-8 h-8 bg-info-tint rounded-lg flex items-center justify-center">
+            <BarChart2 className="w-4 h-4 text-info" />
           </div>
           <div>
-            <h1 className="text-white font-bold text-lg leading-tight">NCCPL Intelligence</h1>
-            <p className="text-slate-400 text-xs">Insider disclosures · Short sell · Block trades · Futures positioning</p>
+            <h1 className="text-primary font-bold text-lg leading-tight">NCCPL Intelligence</h1>
+            <p className="text-secondary text-xs">Insider disclosures · Short sell · Block trades · Futures positioning</p>
           </div>
         </div>
 
@@ -718,8 +703,8 @@ export default function NCCPLPage() {
               onClick={() => setTab(id)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-medium transition-all ${
                 tab === id
-                  ? 'bg-blue-600/20 text-blue-300 border border-blue-700/40'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800'
+                  ? 'bg-info-tint text-info'
+                  : 'text-secondary hover:text-primary hover:bg-raised'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -730,7 +715,7 @@ export default function NCCPLPage() {
       </div>
 
       {/* Tab content */}
-      <div className="flex-1 overflow-auto p-6">
+      <div className="flex-1 overflow-auto pt-6">
         {tab === 'insiders'   && <InsiderTab />}
         {tab === 'short_sell' && <ShortSellTab />}
         {tab === 'omts'       && <BlockTradesTab />}
