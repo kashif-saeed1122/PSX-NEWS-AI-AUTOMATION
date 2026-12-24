@@ -65,7 +65,6 @@ app.add_middleware(
 )
 
 DATA_DIR      = os.path.join(_BACKEND, "data")
-POSTS_DIR     = os.path.join(_ROOT, "posts")
 _pipeline_lock = False
 
 # Shariah KSE-100 universe + grounded per-stock analysis (versioned run store).
@@ -981,19 +980,6 @@ def admin_set_best_picks(user_id: str, req: SetBestPicksRequest, admin: User = D
 
 
 # ── DATA STATUS ───────────────────────────────────────────────────
-
-def _file_meta(path: str) -> dict:
-    if not os.path.exists(path):
-        return {"exists": False}
-    mtime  = os.path.getmtime(path)
-    age_h  = (datetime.now().timestamp() - mtime) / 3600
-    return {
-        "exists":        True,
-        "last_modified": datetime.fromtimestamp(mtime).isoformat(),
-        "size_kb":       round(os.path.getsize(path) / 1024, 1),
-        "age_hours":     round(age_h, 1),
-        "stale":         age_h > 6,
-    }
 
 @app.get("/data/status")
 def data_status(_: str = Depends(auth)):
@@ -2103,8 +2089,6 @@ Write the {platform} post now.
 
 
 # ── NCCPL / INSIDER INTELLIGENCE ─────────────────────────────────
-
-NCCPL_DATA_DIR = DATA_DIR
 
 @app.get("/data/nccpl/insiders")
 def get_nccpl_insiders(_: str = Depends(auth)):
