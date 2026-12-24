@@ -116,8 +116,11 @@ def append_today(psx_data: dict) -> dict:
     # Dual-write to Postgres (idempotent upsert per symbol-day).
     if _DB_ENABLED:
         all_stocks = psx_data.get("all_stocks") or []
-        safe(upsert_stocks_from_psx, all_stocks)
-        n_db = safe(upsert_stock_prices, all_stocks)
+        if psx_data.get("listed_in_available", True):
+            safe(upsert_stocks_from_psx, all_stocks)
+        day = psx_data.get("all_stocks_date")
+        n_db = safe(upsert_stock_prices, all_stocks,
+                    datetime.strptime(day, "%Y-%m-%d").date() if day else None)
         if n_db:
             print(f"  [price_history] {today}: also wrote {n_db} rows to Postgres stock_prices")
 

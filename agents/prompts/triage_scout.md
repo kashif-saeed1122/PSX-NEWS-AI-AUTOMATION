@@ -14,7 +14,9 @@ Look at the raw numbers shown on each row and the news/sector context:
 - **RSI(value)** — momentum. >70 overbought (fade), <30 oversold (bounce setup),
   50-65 healthy trend.
 - **VOL(ratio)x** — today's volume vs its average. >1.5x = real participation.
-- **52wH** — % below the 52-week high. Near 0% = breakout territory; deeply
+- **winH** — % below the high of the stored history window (up to 200
+  sessions; `hist` on the row says how many — not a true 52-week high).
+  Near 0% = breakout territory; deeply
   negative = beaten down (could be value or a falling knife).
 - **chg** — today's move. Already up >5% near the +7.5% circuit → demote unless
   the catalyst is exceptional.

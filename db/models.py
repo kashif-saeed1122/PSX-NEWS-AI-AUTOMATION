@@ -70,6 +70,9 @@ class StockPrice(Base):
     ldcp:       Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
     volume:     Mapped[Optional[int]]   = mapped_column(BigInteger)
     change_pct: Mapped[Optional[float]] = mapped_column(Numeric(6, 2))
+    # 'psx' = daily portal scrape (authoritative for its session),
+    # 'yf'  = yfinance backfill. PSX wins when both exist for a day.
+    source:     Mapped[str]   = mapped_column(String(8), default="psx", server_default="psx")
 
     __table_args__ = (
         Index("ix_stock_prices_symbol_ts_desc", "symbol", ts.desc()),
@@ -191,8 +194,10 @@ class PipelineRun(Base):
 
     id:          Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     run_at:      Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
-    mode:        Mapped[str]       = mapped_column(String(16))   # 'legacy' | 'crewai'
+    mode:        Mapped[str]       = mapped_column(String(16))   # 'legacy' | 'crewai' (historical) | 'claude'
     tokens_used: Mapped[Optional[int]] = mapped_column(Integer)
+    usage:       Mapped[dict]      = mapped_column(JSONB, default=dict)   # per-stage meters + cost
+    cost_usd:    Mapped[Optional[float]] = mapped_column(Numeric(14, 8))
     status:      Mapped[str]       = mapped_column(String(16), default="ok")
     error:       Mapped[Optional[str]] = mapped_column(Text)
 
@@ -502,3 +507,252 @@ class SelectedRun(Base):
     __table_args__ = (
         Index("ix_selected_runs_user_run_desc", "user_id", run_at.desc()),
     )
+
+
+# ═══════════════════════════════════════════════════════════════════
+#   G.  SHARIAH KSE-100 UNIVERSE  +  GROUNDED ANALYSIS RUN STORE
+#
+#   Everything an analysis result depends on is persisted and versioned:
+#   universe version -> run -> task (per symbol, staged) -> evidence items
+#   -> LLM calls -> verdict -> rankings. A result is pinned by
+#   (universe version, prompt version+sha, feature_version, model, data_as_of).
+# ═══════════════════════════════════════════════════════════════════
+
+
+class ShariahUniverseVersion(Base):
+    """One proposed/finalized Shariah KSE-100 universe. Finalized versions are
+    immutable; exactly one is `active` at a time."""
+    __tablename__ = "shariah_universe_versions"
+
+    id:            Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    version_no:    Mapped[int]       = mapped_column(Integer)
+    status:        Mapped[str]       = mapped_column(String(16), default="draft")   # draft | final | archived
+    is_active:     Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
+    source_as_of:  Mapped[Optional[date]] = mapped_column(Date)                      # latest PSX price date used
+    member_count:  Mapped[int]       = mapped_column(Integer, default=0)
+    sector_count:  Mapped[int]       = mapped_column(Integer, default=0)
+    rule:          Mapped[str]       = mapped_column(String(64), default="KSE100 AND KMIALLSHR")
+    diff:          Mapped[dict]      = mapped_column(JSONB, default=dict)          # vs previous active: {added, removed, sector_changed}
+    notes:         Mapped[Optional[str]] = mapped_column(Text)
+    created_by:    Mapped[Optional[str]] = mapped_column(String(255))
+    created_at:    Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finalized_by:  Mapped[Optional[str]] = mapped_column(String(255))
+    finalized_at:  Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("version_no", name="uq_shariah_universe_version_no"),
+    )
+
+
+class ShariahUniverseMember(Base):
+    __tablename__ = "shariah_universe_members"
+
+    version_id:   Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("shariah_universe_versions.id", ondelete="CASCADE"), primary_key=True)
+    symbol:       Mapped[str]       = mapped_column(String(20), ForeignKey("stocks.symbol"), primary_key=True)
+    company:      Mapped[Optional[str]] = mapped_column(String(255))
+    sector:       Mapped[Optional[str]] = mapped_column(String(64))
+    in_kse100:    Mapped[bool]      = mapped_column(Boolean, default=False)
+    in_kmi30:     Mapped[bool]      = mapped_column(Boolean, default=False)
+    in_kmiallshr: Mapped[bool]      = mapped_column(Boolean, default=False)
+    origin:       Mapped[str]       = mapped_column(String(8), default="auto")     # auto | manual
+    excluded:     Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
+    reason:       Mapped[Optional[str]] = mapped_column(Text)
+    global_no:    Mapped[Optional[int]] = mapped_column(SmallInteger)
+    sector_no:    Mapped[Optional[int]] = mapped_column(SmallInteger)
+
+
+class DataQualityReport(Base):
+    """Per-symbol candle coverage + sanity flags, recomputed after each backfill."""
+    __tablename__ = "data_quality_reports"
+
+    symbol:         Mapped[str]  = mapped_column(String(20), ForeignKey("stocks.symbol"), primary_key=True)
+    checked_on:     Mapped[date] = mapped_column(Date, primary_key=True)
+    n_candles:      Mapped[int]  = mapped_column(Integer, default=0)
+    first_ts:       Mapped[Optional[date]] = mapped_column(Date)
+    last_ts:        Mapped[Optional[date]] = mapped_column(Date)
+    gaps:           Mapped[int]  = mapped_column(Integer, default=0)
+    zero_vol_days:  Mapped[int]  = mapped_column(Integer, default=0)
+    split_suspects: Mapped[list] = mapped_column(JSONB, default=list)
+    adjustments:    Mapped[list] = mapped_column(JSONB, default=list)   # corporate-action back-adjustments
+    stale:          Mapped[bool] = mapped_column(Boolean, default=False)
+    flags:          Mapped[list] = mapped_column(JSONB, default=list)
+
+
+class FeatureSnapshot(Base):
+    """Deterministic indicator snapshot from <=200 candles. Same candles_hash +
+    feature_version => same features (reproducibility)."""
+    __tablename__ = "feature_snapshots"
+
+    symbol:          Mapped[str]  = mapped_column(String(20), ForeignKey("stocks.symbol"), primary_key=True)
+    as_of:           Mapped[date] = mapped_column(Date, primary_key=True)
+    feature_version: Mapped[str]  = mapped_column(String(16), primary_key=True)
+    candles_hash:    Mapped[str]  = mapped_column(String(64))
+    n_candles:       Mapped[int]  = mapped_column(Integer)
+    first_ts:        Mapped[Optional[date]] = mapped_column(Date)
+    features:        Mapped[dict] = mapped_column(JSONB, default=dict)
+    quality:         Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at:      Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AnalysisRun(Base):
+    __tablename__ = "analysis_runs"
+
+    id:                  Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    universe_version_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("shariah_universe_versions.id"))
+    parent_run_id:       Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_runs.id"))
+    triggered_by:        Mapped[Optional[str]] = mapped_column(String(255))
+    mode:                Mapped[str]  = mapped_column(String(8), default="live")      # live | batch
+    provider:            Mapped[str]  = mapped_column(String(16), default="anthropic")
+    model:               Mapped[str]  = mapped_column(String(64))
+    effort:              Mapped[Optional[str]] = mapped_column(String(8))
+    prompt_version:      Mapped[str]  = mapped_column(String(16))
+    prompt_sha:          Mapped[str]  = mapped_column(String(64))
+    feature_version:     Mapped[str]  = mapped_column(String(16))
+    data_as_of:          Mapped[Optional[date]] = mapped_column(Date)
+    config:              Mapped[dict] = mapped_column(JSONB, default=dict)
+    status:              Mapped[str]  = mapped_column(String(16), default="pending")  # pending | running | ok | partial | error | cancelled
+    counts:              Mapped[dict] = mapped_column(JSONB, default=dict)
+    tokens_in:           Mapped[int]  = mapped_column(Integer, default=0)
+    tokens_out:          Mapped[int]  = mapped_column(Integer, default=0)
+    tokens_cached:       Mapped[int]  = mapped_column(Integer, default=0)
+    tokens_cache_write:  Mapped[int]  = mapped_column(Integer, default=0)
+    est_cost_usd:        Mapped[Optional[float]] = mapped_column(Numeric(10, 4))
+    cost_breakdown:      Mapped[dict] = mapped_column(JSONB, default=dict)
+    error:               Mapped[Optional[str]] = mapped_column(Text)
+    started_at:          Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at:         Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index("ix_analysis_runs_started_desc", started_at.desc()),
+    )
+
+
+class AnalysisTask(Base):
+    """One symbol inside a run. `stage` advances monotonically; resume restarts
+    a task from its last completed stage."""
+    __tablename__ = "analysis_tasks"
+
+    id:          Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id:      Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_runs.id", ondelete="CASCADE"))
+    symbol:      Mapped[str]       = mapped_column(String(20), ForeignKey("stocks.symbol"))
+    sector:      Mapped[Optional[str]] = mapped_column(String(64))
+    stage:       Mapped[str]       = mapped_column(String(16), default="pending")
+    # pending | data_ready | features_ready | evidence_ready | llm_done | validated | failed | skipped
+    attempts:    Mapped[int]       = mapped_column(SmallInteger, default=0)
+    error:       Mapped[Optional[str]] = mapped_column(Text)
+    stage_ts:    Mapped[dict]      = mapped_column(JSONB, default=dict)
+    input_hash:  Mapped[Optional[str]] = mapped_column(String(64))
+    updated_at:  Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("run_id", "symbol", name="uq_analysis_task_run_symbol"),
+        Index("ix_analysis_tasks_run_stage", "run_id", "stage"),
+    )
+
+
+class EvidenceItem(Base):
+    __tablename__ = "evidence_items"
+
+    id:         Mapped[int]       = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_id:    Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_tasks.id", ondelete="CASCADE"))
+    ev_key:     Mapped[str]       = mapped_column(String(8))      # T3, N2, I1 ...
+    kind:       Mapped[str]       = mapped_column(String(16))     # technical | price | news | flows | sector | history | market | data
+    label:      Mapped[str]       = mapped_column(Text)
+    payload:    Mapped[dict]      = mapped_column(JSONB, default=dict)
+    source_ref: Mapped[Optional[str]] = mapped_column(String(64))  # e.g. news_articles.id
+    weight:     Mapped[Optional[float]] = mapped_column(Numeric(6, 4))
+    age_days:   Mapped[Optional[float]] = mapped_column(Numeric(7, 2))
+    priced_in:  Mapped[Optional[str]]   = mapped_column(String(16))   # none | partial | largely | contrary
+
+    __table_args__ = (
+        UniqueConstraint("task_id", "ev_key", name="uq_evidence_task_key"),
+    )
+
+
+class LlmCall(Base):
+    """Audit log of every model request made for a task (incl. repair retries)."""
+    __tablename__ = "llm_calls"
+
+    id:             Mapped[int]       = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    task_id:        Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_tasks.id", ondelete="CASCADE"))
+    stage:          Mapped[str]       = mapped_column(String(32))     # shariah_analyst | shariah_repair | ...
+    attempt:        Mapped[int]       = mapped_column(SmallInteger, default=1)
+    model:          Mapped[str]       = mapped_column(String(64))
+    effort:         Mapped[Optional[str]] = mapped_column(String(8))
+    prompt_version: Mapped[Optional[str]] = mapped_column(String(16))
+    request_id:     Mapped[Optional[str]] = mapped_column(String(64))
+    request_text:   Mapped[Optional[str]] = mapped_column(Text)       # user message (evidence pack); system prompt is versioned on disk
+    response_json:  Mapped[Optional[dict]] = mapped_column(JSONB)
+    stop_reason:    Mapped[Optional[str]] = mapped_column(String(24))
+    served_model:   Mapped[Optional[str]] = mapped_column(String(64))  # differs from `model` when a refusal fallback answered
+    tokens_in:      Mapped[int]       = mapped_column(Integer, default=0)
+    tokens_out:     Mapped[int]       = mapped_column(Integer, default=0)
+    tokens_cached:  Mapped[int]       = mapped_column(Integer, default=0)       # cache reads
+    tokens_cache_write: Mapped[int]   = mapped_column(Integer, default=0)
+    billing:        Mapped[str]       = mapped_column(String(8), default="live")   # live | batch (50% off)
+    cost_usd:       Mapped[Optional[float]] = mapped_column(Numeric(14, 8))
+    cost_breakdown: Mapped[dict]      = mapped_column(JSONB, default=dict)       # per meter + rates
+    latency_ms:     Mapped[Optional[int]] = mapped_column(Integer)
+    error:          Mapped[Optional[str]] = mapped_column(Text)
+    created_at:     Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_llm_calls_task", "task_id"),
+    )
+
+
+class StockVerdict(Base):
+    __tablename__ = "stock_verdicts"
+
+    id:          Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_id:     Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_tasks.id", ondelete="CASCADE"), unique=True)
+    run_id:      Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_runs.id", ondelete="CASCADE"))
+    symbol:      Mapped[str]       = mapped_column(String(20), ForeignKey("stocks.symbol"))
+    sector:      Mapped[Optional[str]] = mapped_column(String(64))
+    signal:      Mapped[str]       = mapped_column(String(12))      # BUY | ACCUMULATE | HOLD | REDUCE | AVOID
+    confidence:  Mapped[int]       = mapped_column(SmallInteger)
+    entry_low:   Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    entry_high:  Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    target1:     Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    target2:     Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    stop_loss:   Mapped[Optional[float]] = mapped_column(Numeric(12, 4))
+    horizon:     Mapped[Optional[str]] = mapped_column(String(24))
+    thesis:      Mapped[Optional[str]] = mapped_column(Text)
+    reasoning:   Mapped[list]      = mapped_column(JSONB, default=list)   # [{step, claim, evidence_ids}]
+    key_risks:   Mapped[list]      = mapped_column(JSONB, default=list)
+    data_gaps:   Mapped[list]      = mapped_column(JSONB, default=list)
+    validation:  Mapped[dict]      = mapped_column(JSONB, default=dict)   # {status, score, violations, caps}
+    odds:        Mapped[Optional[dict]] = mapped_column(JSONB)             # chance of target before stop (probability.py)
+    input_hash:  Mapped[Optional[str]] = mapped_column(String(64))
+    reused_from: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True))
+    created_at:  Mapped[datetime]  = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        Index("ix_stock_verdicts_run", "run_id"),
+        Index("ix_stock_verdicts_input_hash", "input_hash"),
+        Index("ix_stock_verdicts_symbol_created_desc", "symbol", created_at.desc()),
+    )
+
+
+class RunRanking(Base):
+    __tablename__ = "run_rankings"
+
+    run_id:    Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("analysis_runs.id", ondelete="CASCADE"), primary_key=True)
+    scope:     Mapped[str]       = mapped_column(String(64), primary_key=True)   # 'overall' | sector name
+    symbol:    Mapped[str]       = mapped_column(String(20), primary_key=True)
+    rank:      Mapped[int]       = mapped_column(SmallInteger)
+    composite: Mapped[float]     = mapped_column(Numeric(8, 3))
+    factors:   Mapped[dict]      = mapped_column(JSONB, default=dict)
+
+
+class VerdictOutcome(Base):
+    """Multi-horizon grading of a verdict (phase 5 — feeds calibration)."""
+    __tablename__ = "verdict_outcomes"
+
+    verdict_id:   Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("stock_verdicts.id", ondelete="CASCADE"), primary_key=True)
+    horizon:      Mapped[int]       = mapped_column(SmallInteger, primary_key=True)   # sessions: 1 | 5 | 20
+    evaluated_on: Mapped[date]      = mapped_column(Date)
+    return_pct:   Mapped[Optional[float]] = mapped_column(Numeric(7, 2))
+    hit_target:   Mapped[bool]      = mapped_column(Boolean, default=False)
+    hit_stop:     Mapped[bool]      = mapped_column(Boolean, default=False)
+    result:       Mapped[str]       = mapped_column(String(12))   # CORRECT | WRONG | NEUTRAL

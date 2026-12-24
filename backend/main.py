@@ -68,6 +68,22 @@ DATA_DIR      = os.path.join(_BACKEND, "data")
 POSTS_DIR     = os.path.join(_ROOT, "posts")
 _pipeline_lock = False
 
+# Shariah KSE-100 universe + grounded per-stock analysis (versioned run store).
+from backend.routers.shariah import router as shariah_router
+app.include_router(shariah_router)
+
+
+@app.on_event("startup")
+def _resume_shariah_batches():
+    """Re-attach watchers to Shariah batch runs submitted before a restart."""
+    try:
+        from agents.shariah.orchestrator import resume_batch_watchers
+        ids = resume_batch_watchers()
+        if ids:
+            print(f"[shariah] watching {len(ids)} submitted batch run(s): {', '.join(i[:8] for i in ids)}")
+    except Exception as e:  # DB down at boot must not stop the API
+        print(f"[shariah] batch watcher resume skipped: {e}")
+
 
 def _alog(msg: str = ""):
     """Print an analysis trace line straight to the server terminal (flushed),
@@ -1003,7 +1019,8 @@ def get_psx(_: str = Depends(auth)):
     """Full PSX universe reconstructed from the DB (latest stored prices)."""
     data = reads.psx_portal_dict()
     if not data.get("all_stocks"):
-        raise HTTPException(404, "PSX data not found — run the pipeline first")
+        raise HTTPException(404, "No PSX data in the database yet — click “Fetch Live PSX” "
+                                 "(or Run Pipeline → Data) to load today's official PSX market summary.")
     return data
 
 @app.post("/data/psx/refresh")
@@ -1283,7 +1300,7 @@ async def _pipeline_stream(mode: str = "full"):
             # ── STEP: Tier 2 — deep dive + content ────────────────
             s = next_step("report")
             yield _evt({"type": "step_start", "step": s, "total": total,
-                        "label": "Tier 2 — Deep-Dive Picker (tool calls per BUY) + Content Writer"})
+                        "label": "Tier 2 — Deep-Dive Picker (Claude Opus) + Content Writer"})
             out = await loop.run_in_executor(None, sess.stage_report)
             report = out["trading_report"]
             bundle = out.get("content_bundle") or {}
@@ -1294,6 +1311,7 @@ async def _pipeline_stream(mode: str = "full"):
                 "kse100": ov.get("kse100_level"),
                 "kmi30":  ov.get("kmi30_level"),
                 "tokens": out.get("tokens_used"),
+                "usage":  out.get("_usage"),   # per-stage tokens (4 meters) + USD
             }})
         finally:
             sess.close()
@@ -1744,9 +1762,9 @@ def _get_ph_signals_text(symbol: str) -> str:
         lines.append(f"  SMA signal     : {sma_sig}")
         lines.append(f"  Trend (5-day)  : {trend}")
         if w52h is not None:
-            lines.append(f"  52W high dist  : {w52h:.1f}% below ({days}-day high as proxy)")
+            lines.append(f"  Window high    : {w52h:.1f}% below the {days}-session high (not a 52-week figure)")
         if w52l is not None:
-            lines.append(f"  52W low dist   : {w52l:.1f}% above ({days}-day low as proxy)")
+            lines.append(f"  Window low     : {w52l:.1f}% above the {days}-session low")
         return "\n".join(lines)
     except Exception as e:
         return f"Price history signals: unavailable ({e})."

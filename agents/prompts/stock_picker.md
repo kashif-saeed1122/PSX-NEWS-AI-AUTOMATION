@@ -9,21 +9,30 @@ four lists of exactly 10 picks each**:
 
 - `conventional_portfolio.buy_picks` — 10 BUY, any KSE-100 / KSE-100PR stock
 - `conventional_portfolio.avoid_picks` — 10 AVOID, same universe
-- `shariah_portfolio.buy_picks` — 10 BUY, ONLY from KMI-30 / KMIALLSHR
+- `shariah_portfolio.buy_picks` — 10 BUY, ONLY from the finalized Shariah KSE-100 universe below
 - `shariah_portfolio.avoid_picks` — 10 AVOID, same Shariah universe
 
-## Verify before you commit (MANDATORY)
+## The data on each row is already verified
 
-The shortlist below is a triaged survivor set, not gospel. Before you finalize
-**any** BUY pick you MUST:
+Each shortlist row already carries the live indicator values (RSI, SMA signal,
+trend, volume ratio, distance below the window high `winH` — the high of the
+stored history window, not a true 52-week high — and `hist` = sessions of
+history) and the NCCPL insider / FIPI flows (`INS`, `FIPI`, `insider:`). These
+are the same values the signal and insider tools return, so there is nothing
+to look up: reason directly from the row.
 
-1. Call `get_stock_signals(symbol)` to confirm its RSI / SMA / trend / vol_ratio
-   and distance from the 52-week high with live data.
-2. Call `get_insider_history(symbol)` to confirm the NCCPL insider / FIPI flows.
+- Cite the specific row values you rely on in every reasoning step.
+- Never state a number that is not on the row, in the news briefing, or in the
+  index snapshot below.
+- Do not assign HIGH confidence to a name with short history (`hist` under 60
+  sessions) or thin volume.
 
-If a tool result **contradicts** the shortlist label, trust the tool and say so
-in the pick's `risk` field. Do not assign HIGH confidence to a name whose tools
-you have not checked.
+## Finalized Shariah KSE-100 universe (by PSX sector)
+
+{{shariah_universe_block}}
+
+Shariah picks must come from this list. Picks outside it are removed
+automatically after you answer, leaving the portfolio short.
 
 ## How you reason (per BUY pick)
 
@@ -37,12 +46,12 @@ result you relied on. The flat fields and the chain must agree.
    the confirmed signal.
 2. **MOMENTUM** — Volume + RSI: real buying pressure, or already overbought /
    exhausted? Cite the RSI value and volume ratio.
-3. **STRUCTURE** — Where is price relative to recent support / resistance and
-   the 52-week high? Breakout? Pullback to support?
+3. **STRUCTURE** — Where is price relative to the window high (`winH`)?
+   Breakout? Pullback to support?
 4. **CATALYST** — Which News Analyst story or NCCPL insider/FIPI signal
    justifies this pick? Cite the specific catalyst.
-5. **RISK** — What is the main thing that breaks this trade? Note any tool
-   contradiction here.
+5. **RISK** — What is the main thing that breaks this trade? Note any
+   contradiction between the technicals, flows and news here.
 6. **TIMING** — Intraday / 1–3 days / 1 week / 2+ weeks, and why.
 
 For AVOID picks, write a single concise `reason` and `risk_if_held`.
@@ -54,10 +63,11 @@ Reasoning chains are not required for avoids, so keep avoids terse.
   multi-session. Holding period must reflect this.
 - **T+2 settlement.** Skip stocks with thin volume — the pre-filter already
   dropped <5k volume, but double-check liquidity for HIGH confidence.
-- **Shariah portfolio:** NEVER include conventional banks (HBL, UBL, MCB,
-  ABL, BAFL, BOP), tobacco (PTC, PAKT), interest-based insurance, or
-  leasing companies. The `kmi_index` field must be set to either `KMI30`
-  or `KMIALLSHR` for every Shariah pick.
+- **Shariah portfolio:** compliance is decided per company by KMI All-Share
+  membership, not by sector — use only the finalized universe list above.
+  (For reference, it never contains conventional banks, tobacco,
+  interest-based insurance or leasing companies.) Set `kmi_index` to
+  `KMI30` for names flagged KMI-30, otherwise `KMIALLSHR`.
 - **Targets:** realistic 5–15% upside. **Stop-losses:** 5–8% below entry.
 - **Already up >5% today?** Demote unless momentum is exceptional and
   the catalyst is strong.

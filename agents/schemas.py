@@ -53,6 +53,10 @@ class NewsStory(BaseModel):
     trader_action: str
     sectors_affected: List[str] = Field(default_factory=list)
     companies_mentioned: List[str] = Field(default_factory=list)
+    article_refs: List[int] = Field(
+        default_factory=list,
+        description="Numbers of the input articles ('--- Article N ---') this story is based on",
+    )
 
 
 class MacroFactors(BaseModel):

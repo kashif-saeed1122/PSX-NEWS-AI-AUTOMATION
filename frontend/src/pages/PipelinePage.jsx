@@ -98,6 +98,29 @@ function StepCard({ step, expanded, onToggle }) {
       {expanded && (step.logs.length > 0 || step.extra) && (
         <div className="px-4 pb-3 pt-2 border-t border-line space-y-1.5">
           {step.logs.map((log, i) => <p key={i} className="text-xs text-secondary font-mono">» {log}</p>)}
+          {step.extra && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-mono text-secondary">
+              {Object.entries(step.extra).filter(([k, v]) => k !== 'usage' && v !== null && typeof v !== 'object').map(([k, v]) => (
+                <span key={k}>{k}: <span className="text-primary">{String(v)}</span></span>
+              ))}
+            </div>
+          )}
+          {step.extra?.usage?.stages && (
+            <table className="data-table mt-2">
+              <thead><tr><th>Stage</th><th>Model</th><th className="text-right">Calls</th><th className="text-right">Input</th>
+                <th className="text-right">Cache W</th><th className="text-right">Cache R</th><th className="text-right">Output</th><th className="text-right">USD</th></tr></thead>
+              <tbody>
+                {Object.entries(step.extra.usage.stages).map(([st, u]) => (
+                  <tr key={st}><td>{st}</td><td className="text-[11px]">{u.model} · {u.effort}</td><td className="text-right">{u.calls}</td>
+                    <td className="text-right">{u.uncached_in.toLocaleString()}</td><td className="text-right">{u.cache_write.toLocaleString()}</td>
+                    <td className="text-right">{u.cache_read.toLocaleString()}</td><td className="text-right">{u.output.toLocaleString()}</td>
+                    <td className="text-right">${u.cost_usd.toFixed(4)}</td></tr>
+                ))}
+                <tr className="font-semibold"><td>Total</td><td /><td className="text-right">{step.extra.usage.totals.calls}</td><td colSpan={4} />
+                  <td className="text-right">${step.extra.usage.totals.cost_usd.toFixed(4)}</td></tr>
+              </tbody>
+            </table>
+          )}
         </div>
       )}
     </div>
@@ -291,7 +314,7 @@ export default function PipelinePage({ status, onStatusRefresh }) {
       <PaywallStub
         required="pro"
         pageLabel="Run Pipeline"
-        reason="Running analysis spins up OpenAI tokens — restricted to PRO subscribers. Selected-stock runs and the full pipeline are both metered per user."
+        reason="Running analysis spins up Claude tokens — restricted to PRO subscribers. Selected-stock runs and the full pipeline are both metered per user."
       />
     )
   }

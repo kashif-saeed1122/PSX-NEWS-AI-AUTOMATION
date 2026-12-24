@@ -223,6 +223,7 @@ def score_universe(
             "rsi14":      sig.get("rsi14"),
             "vol_ratio":  sig.get("vol_ratio"),
             "w52_high_pct": sig.get("w52_high_pct"),
+            "days_of_data": sig.get("days_of_data", 0),
             "change_pct_num": _pct(s.get("CHANGE (%)")),
             "score":     round(score, 2),
             "rationale": rationale,

@@ -140,13 +140,16 @@ def upsert_stock_prices(all_stocks: Iterable[dict], on: _date | None = None) -> 
             "close":      close,
             "ldcp":       _pf(s.get("LDCP")),
             "volume":     _pi(s.get("VOLUME")),
-            "change_pct": _pf(s.get("CHANGE (%)")),
+            "change_pct": (lambda v: v if v is not None and abs(v) < 1000 else None)(_pf(s.get("CHANGE (%)"))),
+            "source":     "psx",
         })
     if not rows:
         return 0
 
     with SessionLocal() as session:
         stmt = pg_insert(StockPrice).values(rows)
+        # The live PSX scrape is authoritative for its session: it overwrites a
+        # yfinance-backfilled row for the same day (source flips to 'psx').
         stmt = stmt.on_conflict_do_update(
             index_elements=["symbol", "ts"],
             set_={
@@ -157,6 +160,7 @@ def upsert_stock_prices(all_stocks: Iterable[dict], on: _date | None = None) -> 
                 "ldcp":       stmt.excluded.ldcp,
                 "volume":     stmt.excluded.volume,
                 "change_pct": stmt.excluded.change_pct,
+                "source":     stmt.excluded.source,
             },
         )
         session.execute(stmt)
@@ -358,14 +362,17 @@ def save_insider_transactions(insider: dict) -> int:
 
 
 def save_pipeline_run(mode: str, tokens_used: int = 0, status: str = "ok",
-                      error: str | None = None) -> uuid.UUID:
-    """Create a pipeline_runs row, return its UUID."""
+                      error: str | None = None, usage: dict | None = None) -> uuid.UUID:
+    """Create a pipeline_runs row, return its UUID. `usage` = per-stage
+    billing meters + USD cost ({"stages": {...}, "totals": {...}})."""
     run = PipelineRun(
         id=uuid.uuid4(),
         mode=mode[:16],
         tokens_used=tokens_used or 0,
         status=status[:16],
         error=error,
+        usage=usage or {},
+        cost_usd=(usage or {}).get("totals", {}).get("cost_usd"),
     )
     with SessionLocal() as session:
         session.add(run)

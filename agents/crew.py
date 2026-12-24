@@ -1,19 +1,25 @@
 """
-PSX Trading Crew — @CrewBase, 3-tier funnel.
+PSX Trading pipeline — 3-tier funnel on Claude (one structured call per stage).
 
-Pipeline (orchestrated by the sync `run_psx_pipeline` wrapper, because the
-parallel triage fan-out cannot live inside a single sequential kickoff):
+Pipeline (orchestrated by the sync `run_psx_pipeline` wrapper / the staged
+`PsxPipelineSession` used by the SSE endpoint):
 
-    1. (Python)   prepare(): concurrent data loaders + ONE signals compute +
-                  Tier 0 deterministic screen of ~500 stocks -> wide, sector-
-                  diverse candidate pool (~60 bullish + ~20 bearish).
-    2. (CrewAI)   intel_crew: News Analyst -> NewsBriefing.
-    3. (CrewAI)   triage_crew via kickoff_for_each_async: Tier 1 — concurrent
-                  gpt-mini batches score every candidate (keep/drop + conviction)
-                  -> ~20 bullish + ~10 bearish survivors.
-    4. (CrewAI)   report_crew: Stock Picker (Tier 2 deep-dive, tools mandated)
-                  -> Content Writer.
-    5. (Python)   Assemble the legacy report_*.json shape + Postgres dual-write.
+    1. (Python)  prepare(): concurrent data loaders + ONE signals compute +
+                 Tier 0 deterministic screen of ~500 stocks -> wide, sector-
+                 diverse candidate pool (~60 bullish + ~20 bearish).
+    2. (Claude)  News Analyst (Sonnet) -> NewsBriefing.
+    3. (Claude)  Tier 1 triage (Haiku), concurrent batches -> keep/drop +
+                 conviction -> ~20 bullish + ~10 bearish survivors.
+    4. (Claude)  Stock Picker (Opus, streamed) -> TradingReport. The signal and
+                 NCCPL data the picker used to fetch with ~40 tool calls is now
+                 prefetched onto every survivor row, so there are no tool
+                 round-trips and no "skipped the tool" failure mode.
+    5. (Claude)  Content Writer (Sonnet, streamed) -> ContentBundle.
+    6. (Python)  Assemble the legacy report_*.json shape + Postgres dual-write.
+
+Models/effort per stage come from agents/claude_client.py (admin-overridable).
+Role/goal/backstory still live in config/agents.yaml and become each stage's
+cached system prompt; prompt bodies live in prompts/*.md.
 
 Public entry point:
 
@@ -30,11 +36,10 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-from crewai import Agent, Crew, Process, Task
-from crewai.project import CrewBase, agent, task, crew
+import yaml
 from dotenv import load_dotenv
 
-from agents.llm import gpt_4o, gpt_mini
+from agents import claude_client
 from agents.schemas import (
     ContentBundle,
     NewsBriefing,
@@ -45,8 +50,6 @@ from agents.skills import data_loaders, learning, prefilter, technicals
 from agents.skills.technicals import _diverse_take
 from agents.skills.tools import (
     clear_signals_cache,
-    get_insider_history,
-    get_stock_signals,
     set_signals_cache,
 )
 
@@ -141,7 +144,9 @@ def _format_stock_row(s: dict) -> str:
     # Raw numbers next to the categorical labels so the LLM reasons on magnitudes.
     rsi  = f"{s.get('rsi_label', '?')[:5]:5s}({_num(s.get('rsi14'))})"
     vol  = f"{s.get('vol_label', '?')[:6]:6s}({_num(s.get('vol_ratio'), '{:.1f}')}x)"
-    w52  = f"52wH:{_num(s.get('w52_high_pct'), '{:+.1f}')}%"
+    # Distance below the high of the stored window (up to 200 sessions) — NOT
+    # a true 52-week high, so it is labelled honestly.
+    w52  = f"winH:{_num(s.get('w52_high_pct'), '{:+.1f}')}%"
     row = (
         f"{s['symbol']:8s} [{sc}] "
         f"Rs{s.get('current_price', '?'):>8s}  "
@@ -156,6 +161,16 @@ def _format_stock_row(s: dict) -> str:
         f"score:{s.get('score', 0):+.1f}  "
         f"sector:{s.get('sector', '')[:20]}"
     )
+    # Prefetched tool data (formerly get_stock_signals / get_insider_history).
+    extra = []
+    if s.get("trend"):
+        extra.append(f"trend:{s['trend']}")
+    if s.get("days_of_data"):
+        extra.append(f"hist:{s['days_of_data']}d")
+    if s.get("insider_detail"):
+        extra.append(f"insider:{s['insider_detail']}")
+    if extra:
+        row += "  " + " ".join(extra)
     # Triage survivors carry a conviction + one-line rationale; show it when present.
     if s.get("conviction") is not None:
         row += f"  conv:{s.get('conviction')}  why:{s.get('why', '')}"
@@ -247,26 +262,70 @@ def _format_indices(psx_data: dict) -> str:
     return "(no index data)"
 
 
-# ─── Agent + token helpers ───────────────────────────────────────
+# ─── Stage prompt helpers ────────────────────────────────────────
 
-def _build_agent(yaml_def: dict, llm, tools=None, max_iter: int | None = None) -> Agent:
-    kw: dict[str, Any] = dict(
-        role=yaml_def["role"].strip(),
-        goal=yaml_def["goal"].strip(),
-        backstory=yaml_def["backstory"].strip(),
-        llm=llm,
-        verbose=yaml_def.get("verbose", False),
-        allow_delegation=yaml_def.get("allow_delegation", False),
-        tools=tools or [],
+_CONFIG_DIR = os.path.join(_HERE, "config")
+
+
+def _load_yaml(name: str) -> dict:
+    with open(os.path.join(_CONFIG_DIR, name), encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def _system_prompt(agent_def: dict, task_def: dict) -> str:
+    """Stable per-stage system prompt (cached): role + goal + backstory + the
+    output contract. Dated, per-run content goes in the user message."""
+    return (
+        f"You are a {agent_def['role'].strip()}\n\n"
+        f"Goal: {agent_def['goal'].strip()}\n\n"
+        f"Background: {agent_def['backstory'].strip()}\n\n"
+        f"Output contract: {task_def['expected_output'].strip()} "
+        f"Use only facts given in the request; never invent prices, tickers or events."
     )
-    if max_iter is not None:
-        kw["max_iter"] = max_iter
-    return Agent(**kw)
 
 
-def _tokens_of(crew_output) -> int:
-    tu = getattr(crew_output, "token_usage", None)
-    return (getattr(tu, "total_tokens", 0) or 0) if tu is not None else 0
+def _tokens(res) -> int:
+    if res is None:
+        return 0
+    return res.tokens_in + res.tokens_cache_write + res.tokens_cached + res.tokens_out
+
+
+def _add_usage(usage: dict, stage: str, res) -> None:
+    """Accumulate one call's four billing meters + cost under its stage."""
+    u = usage.setdefault(stage, {"model": res.served_model or res.model, "effort": res.effort, "calls": 0,
+                                 "uncached_in": 0, "cache_write": 0, "cache_read": 0, "output": 0,
+                                 "cost_usd": 0.0, "latency_ms": 0})
+    u["calls"] += 1
+    u["uncached_in"] += res.tokens_in
+    u["cache_write"] += res.tokens_cache_write
+    u["cache_read"] += res.tokens_cached
+    u["output"] += res.tokens_out
+    u["cost_usd"] = round(u["cost_usd"] + res.cost_usd, 6)
+    u["latency_ms"] += res.latency_ms or 0
+
+
+def usage_totals(usage: dict) -> dict:
+    keys = ("calls", "uncached_in", "cache_write", "cache_read", "output", "cost_usd")
+    t = {k: sum(v.get(k, 0) for v in usage.values()) for k in keys}
+    t["cost_usd"] = round(t["cost_usd"], 6)
+    return t
+
+
+def _shariah_universe() -> tuple[set[str], str]:
+    """(symbols, prompt block) of the active finalized Shariah KSE-100 universe,
+    or (empty, note) when none is finalized yet."""
+    try:
+        from agents.shariah.universe import active_members
+        _, members = active_members()
+    except Exception:
+        members = []
+    if not members:
+        return set(), "(no finalized Shariah KSE-100 universe yet — use the [S] flag on each row: KMI30 / KMIALLSHR membership)"
+    by_sec: dict[str, list[str]] = {}
+    for m in members:
+        by_sec.setdefault(m.get("sector") or "UNKNOWN", []).append(m["symbol"] + ("*" if m.get("in_kmi30") else ""))
+    lines = ["(* = also in KMI-30)"] + [f"{sec}: {', '.join(sorted(syms))}" for sec, syms in sorted(by_sec.items())]
+    return {m["symbol"] for m in members}, "\n".join(lines)
 
 
 def _select_survivors(items: list[dict], *, n: int, cap: int, min_shariah: int) -> list[dict]:
@@ -282,24 +341,18 @@ def _select_survivors(items: list[dict], *, n: int, cap: int, min_shariah: int) 
     return out
 
 
-# ─── Crew definition ─────────────────────────────────────────────
+# ─── Pipeline definition ─────────────────────────────────────────
 
-@CrewBase
 class PsxCrew:
-    """The PSX trading crew. agents.yaml + tasks.yaml are the live config.
-
-    Agents and tasks use the idiomatic @agent/@task decorators. Three crew
-    builders are exposed instead of one @crew: the News stage, the parallel
-    Triage fan-out (kickoff_for_each_async), and the Picker->Writer report
-    stage cannot share a single sequential kickoff.
-    """
-
-    agents_config = "config/agents.yaml"
-    tasks_config  = "config/tasks.yaml"
+    """Data prep + prompt rendering + Tier-1 triage for the PSX pipeline.
+    agents.yaml / tasks.yaml remain the live role/output-contract config;
+    every LLM stage is one structured Claude call via agents.claude_client."""
 
     def __init__(self, *, free_wa_link: str = "", paid_channel_link: str = "",
                  days_back: int = 1, articles_override: list[dict] | None = None,
                  news_note: str = "", picker_focus_note: str = "") -> None:
+        self.agents_config = _load_yaml("agents.yaml")
+        self.tasks_config = _load_yaml("tasks.yaml")
         self.free_wa_link = free_wa_link
         self.paid_channel_link = paid_channel_link
         self.days_back = days_back
@@ -320,6 +373,7 @@ class PsxCrew:
         self._today: str = ""
         self._yesterday: str = ""
         self._triage_tokens: int = 0
+        self._usage: dict = {}   # stage -> four billing meters + cost
 
     # ── Deterministic prep: concurrent loaders + single signals compute + Tier 0
     def prepare(self) -> None:
@@ -357,73 +411,40 @@ class PsxCrew:
 
         self._learning_ctx = learning.build_learning_context()
 
-    # ── Agents ───────────────────────────────────────────────────
-    @agent
-    def news_analyst(self) -> Agent:
-        # 8-10 stories, each with a 5-step chain + flat fields — needs headroom.
-        return _build_agent(self.agents_config["news_analyst"], gpt_mini(max_tokens=8000))
+    # ── Stage system prompts (stable → prompt-cached) ────────────
+    def system_for(self, agent_key: str, task_key: str) -> str:
+        return _system_prompt(self.agents_config[agent_key], self.tasks_config[task_key])
 
-    @agent
-    def triage_scout(self) -> Agent:
-        # Terse verdicts only — keep the output budget small for cost.
-        return _build_agent(self.agents_config["triage_scout"], gpt_mini())
+    # ── Prefetch: what the picker used to fetch with tool calls ──
+    def prefetch_insider_detail(self, rows: list[dict]) -> list[dict]:
+        """Attach a compact NCCPL insider/FIPI summary to each survivor row
+        (formerly get_insider_history). NCCPL is loaded once per run."""
+        ins = self._nccpl.get("insider", {}) or {}
+        fipi = self._nccpl.get("fipi", {}) or {}
 
-    @agent
-    def stock_picker(self) -> Agent:
-        # The picker is mandated to call both tools for every BUY (~20 BUYs ×
-        # 2 tools); the default max_iter of 25 would truncate it, so give it
-        # generous headroom (tool calls are cheap local DB reads).
-        return _build_agent(
-            self.agents_config["stock_picker"], gpt_4o(),
-            tools=[get_stock_signals, get_insider_history],
-            max_iter=60,
-        )
+        def idx(items):
+            out: dict[str, list[dict]] = {}
+            for it in items or []:
+                out.setdefault((it.get("symbol") or "").upper(), []).append(it)
+            return out
+        buys, sells = idx(ins.get("buy_signals")), idx(ins.get("sell_signals"))
+        fbuy, fsell = idx(fipi.get("foreign_buying")), idx(fipi.get("foreign_selling"))
+        out = []
+        for s in rows:
+            sym = s["symbol"].upper()
+            bits = []
+            if buys.get(sym):
+                bits.append(f"{len(buys[sym])}xBUY")
+            if sells.get(sym):
+                bits.append(f"{len(sells[sym])}xSELL")
+            if fbuy.get(sym):
+                bits.append("FIPI+")
+            if fsell.get(sym):
+                bits.append("FIPI-")
+            out.append({**s, "insider_detail": ",".join(bits)} if bits else s)
+        return out
 
-    @agent
-    def content_writer(self) -> Agent:
-        # Four posts in one shot, incl. a long-form comprehensive report —
-        # by far the largest output in the crew.
-        return _build_agent(self.agents_config["content_writer"], gpt_mini(max_tokens=16000))
-
-    # ── Tasks (description/expected_output/agent from tasks.yaml) ─
-    @task
-    def news_analysis(self) -> Task:
-        return Task(config=self.tasks_config["news_analysis"], output_pydantic=NewsBriefing)
-
-    @task
-    def stock_triage(self) -> Task:
-        return Task(config=self.tasks_config["stock_triage"], output_pydantic=TriageBatch)
-
-    @task
-    def stock_picking(self) -> Task:
-        return Task(config=self.tasks_config["stock_picking"], output_pydantic=TradingReport)
-
-    @task
-    def content_writing(self) -> Task:
-        return Task(
-            config=self.tasks_config["content_writing"],
-            context=[self.stock_picking()],
-            output_pydantic=ContentBundle,
-        )
-
-    # ── Crew builders ────────────────────────────────────────────
-    def intel_crew(self) -> Crew:
-        return Crew(agents=[self.news_analyst()], tasks=[self.news_analysis()],
-                    process=Process.sequential, verbose=False)
-
-    def triage_crew(self) -> Crew:
-        # Kicked off via kickoff_for_each_async over candidate batches.
-        return Crew(agents=[self.triage_scout()], tasks=[self.stock_triage()],
-                    process=Process.sequential, verbose=False)
-
-    @crew
-    def report_crew(self) -> Crew:
-        picker = self.stock_picking()
-        writer = self.content_writing()
-        return Crew(agents=[self.stock_picker(), self.content_writer()],
-                    tasks=[picker, writer], process=Process.sequential, verbose=False)
-
-    # ── Prompt-body renderers (fully rendered, injected via {…_body}) ─
+    # ── Prompt-body renderers ────────────────────────────────────
     def news_body(self) -> str:
         articles_block = _format_articles(self._articles)
         if self.news_note:
@@ -451,13 +472,14 @@ class PsxCrew:
             candidates_block=_format_shortlist(batch),
         )
 
-    def picker_body(self, nb: NewsBriefing, survivors: dict) -> str:
+    def picker_body(self, nb: NewsBriefing, survivors: dict, shariah_block: str = "") -> str:
         learning_ctx = self._learning_ctx
         if self.picker_focus_note:
             learning_ctx = f"{learning_ctx}\n{self.picker_focus_note}"
         return _render(
             "stock_picker.md",
             today=self._today,
+            shariah_universe_block=shariah_block or "(not available)",
             learning_context=learning_ctx,
             news_sentiment=nb.overall_sentiment,
             news_sentiment_reasoning=nb.sentiment_reasoning,
@@ -472,7 +494,7 @@ class PsxCrew:
             indices_block=_format_indices(self._psx_data),
         )
 
-    def writer_body(self, nb: NewsBriefing) -> str:
+    def writer_body(self, nb: NewsBriefing, report: TradingReport | None = None) -> str:
         ins = self._nccpl.get("insider", {})
         fipi = self._nccpl.get("fipi", {})
         return _render(
@@ -480,7 +502,8 @@ class PsxCrew:
             today=self._today,
             free_wa_link=self.free_wa_link or "(no link configured)",
             paid_channel_link=self.paid_channel_link or "(no link configured)",
-            trading_report_json="(provided as task context — the full TradingReport)",
+            trading_report_json=(json.dumps(report.model_dump(), ensure_ascii=False)
+                                 if report is not None else "(not available)"),
             news_briefing_json=json.dumps(nb.model_dump(), ensure_ascii=False),
             insider_buy_count=len(ins.get("buy_signals", [])),
             insider_sell_count=len(ins.get("sell_signals", [])),
@@ -504,15 +527,25 @@ class PsxCrew:
             logger.info("Triage cap: %d lowest-scored candidates not triaged", dropped)
 
         news_ctx = self._news_context_block(nb)
-        inputs = [{"triage_body": self.triage_body(b, news_ctx)} for b in batches]
+        system = self.system_for("triage_scout", "stock_triage")
+        bodies = [self.triage_body(b, news_ctx) for b in batches]
+
+        async def _all():
+            # return_exceptions: one failed batch must not discard the others.
+            return await asyncio.gather(*[
+                claude_client.structured_async("triage", system, body, TriageBatch, max_tokens=8000)
+                for body in bodies
+            ], return_exceptions=True)
 
         verdicts: dict[str, Any] = {}
         try:
-            results = asyncio.run(self.triage_crew().kickoff_for_each_async(inputs=inputs))
-            for out in results:
-                self._triage_tokens += _tokens_of(out)
-                tb = getattr(out, "pydantic", None)
-                for v in (tb.verdicts if tb else []):
+            for out in asyncio.run(_all()):
+                if isinstance(out, Exception):
+                    logger.warning("Triage batch failed (%s); its names keep their pre-filter score", out)
+                    continue
+                self._triage_tokens += _tokens(out)
+                _add_usage(self._usage, "triage", out)
+                for v in out.parsed.verdicts:
                     verdicts[v.symbol.upper()] = v
         except Exception as e:
             logger.warning("Triage failed (%s); falling back to deterministic pool", e)
@@ -542,7 +575,28 @@ class PsxCrew:
         survivors_bear = _diverse_take(_keep(self._bearish), SURVIVORS_BEARISH, SURVIVOR_SECTOR_CAP)
         logger.info("Tier 1: survivors %d bullish + %d bearish",
                     len(survivors_bull), len(survivors_bear))
-        return {"bullish": survivors_bull, "bearish": survivors_bear}
+        return {"bullish": self.prefetch_insider_detail(survivors_bull),
+                "bearish": self.prefetch_insider_detail(survivors_bear)}
+
+
+def _enforce_shariah_universe(report: TradingReport, allowed: set[str]) -> list[str]:
+    """Drop Shariah-portfolio picks that are not in the finalized Shariah
+    KSE-100 universe (when one exists). Returns the rejected symbols."""
+    if not allowed:
+        return []
+    port = report.shariah_portfolio
+    rejected = [p.symbol for p in port.buy_picks + port.avoid_picks if p.symbol.upper() not in allowed]
+    if rejected:
+        port.buy_picks = [p for p in port.buy_picks if p.symbol.upper() in allowed]
+        port.avoid_picks = [p for p in port.avoid_picks if p.symbol.upper() in allowed]
+        for i, p in enumerate(port.buy_picks, 1):
+            p.rank = i
+        for i, p in enumerate(port.avoid_picks, 1):
+            p.rank = i
+        note = f"Removed {len(rejected)} pick(s) outside the finalized Shariah KSE-100 universe: {', '.join(rejected)}."
+        port.note = f"{port.note} {note}".strip()
+        logger.warning(note)
+    return rejected
 
 
 # ─── Staged runner + main entry ──────────────────────────────────
@@ -584,11 +638,12 @@ class PsxPipelineSession:
 
     # ── News Analyst ─────────────────────────────────────────────
     def stage_news(self) -> dict:
-        intel_out = self.crew.intel_crew().kickoff(
-            inputs={"news_body": self.crew.news_body()}
-        )
-        self._intel_tokens = _tokens_of(intel_out)
-        self.news_briefing = self.crew.news_analysis().output.pydantic
+        res = claude_client.structured(
+            "news_analyst", self.crew.system_for("news_analyst", "news_analysis"),
+            self.crew.news_body(), NewsBriefing, max_tokens=16000)
+        self._intel_tokens = _tokens(res)
+        _add_usage(self.crew._usage, "news_analyst", res)
+        self.news_briefing = res.parsed
         nb = self.news_briefing
         return {
             "sentiment": nb.overall_sentiment,
@@ -608,21 +663,37 @@ class PsxPipelineSession:
     # ── Tier 2: deep-dive picker + writer, assemble, persist ─────
     def stage_report(self) -> dict:
         psx = self.crew
-        report_out = psx.report_crew().kickoff(inputs={
-            "picker_body": psx.picker_body(self.news_briefing, self.survivors),
-            "writer_body": psx.writer_body(self.news_briefing),
-        })
-        trading_report: TradingReport = psx.stock_picking().output.pydantic
-        content_bundle: ContentBundle = psx.content_writing().output.pydantic
+        shariah_syms, shariah_block = _shariah_universe()
 
-        total_tokens = self._intel_tokens + psx._triage_tokens + _tokens_of(report_out)
+        # Tier 2 — Opus, streamed (40 picks with reasoning chains is a large output).
+        pick = claude_client.structured_stream(
+            "stock_picker", psx.system_for("stock_picker", "stock_picking"),
+            psx.picker_body(self.news_briefing, self.survivors, shariah_block),
+            TradingReport, max_tokens=64000)
+        trading_report: TradingReport = pick.parsed
+        dropped = _enforce_shariah_universe(trading_report, shariah_syms)
+
+        write = claude_client.structured_stream(
+            "content_writer", psx.system_for("content_writer", "content_writing"),
+            psx.writer_body(self.news_briefing, trading_report), ContentBundle, max_tokens=32000)
+        content_bundle: ContentBundle = write.parsed
+
+        _add_usage(psx._usage, "stock_picker", pick)
+        _add_usage(psx._usage, "content_writer", write)
+        total_tokens = self._intel_tokens + psx._triage_tokens + _tokens(pick) + _tokens(write)
+        usage = {"stages": psx._usage, "totals": usage_totals(psx._usage)}
 
         news_dict   = self.news_briefing.model_dump()
         report_dict = trading_report.model_dump()
         report_dict["report_date"]    = psx._today
         report_dict["generated_at"]   = datetime.now().isoformat()
         report_dict["tokens_used"]    = total_tokens
-        report_dict["agent_pipeline"] = "crewai"
+        report_dict["agent_pipeline"] = "claude"
+        report_dict["models"] = {s: claude_client.stage_config(s)["model"]
+                                 for s in ("news_analyst", "triage", "stock_picker", "content_writer")}
+        report_dict["usage"] = usage
+        if dropped:
+            report_dict["shariah_universe_rejections"] = dropped
         bundle_dict = content_bundle.model_dump()
 
         if self.save_history:
@@ -632,7 +703,7 @@ class PsxPipelineSession:
         db_meta = {}
         if _DB_ENABLED:
             safe(update_pick_outcomes, psx._psx_data)
-            run_id = safe(save_pipeline_run, "crewai", total_tokens, "ok")
+            run_id = safe(save_pipeline_run, "claude", total_tokens, "ok", None, usage)
             if run_id is not None:
                 briefing_id = safe(save_news_briefing, run_id, news_dict)
                 report_id   = safe(save_trading_report_with_picks, run_id, report_dict)
@@ -656,6 +727,7 @@ class PsxPipelineSession:
                 "top_sectors": [r["sector"] for r in psx._sector_rank[:5]],
             },
             "_db":            db_meta,
+            "_usage":         usage,
         }
 
     def close(self) -> None:
@@ -672,7 +744,7 @@ def run_psx_pipeline(
     news_note: str = "",
     picker_focus_note: str = "",
 ) -> dict:
-    """Run the 3-tier CrewAI pipeline and return the legacy report shape.
+    """Run the 3-tier Claude pipeline and return the legacy report shape.
 
     articles_override / news_note / picker_focus_note support the custom-
     analysis endpoint (hand-picked articles + symbol focus).

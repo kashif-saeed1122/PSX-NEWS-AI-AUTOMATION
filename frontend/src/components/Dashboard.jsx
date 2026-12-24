@@ -12,6 +12,7 @@ import StockDeepDivePage from '../pages/StockDeepDivePage'
 import AdminPage       from '../pages/AdminPage'
 import FavoritesPage   from '../pages/FavoritesPage'
 import BestPicksPage   from '../pages/BestPicksPage'
+import ShariahPage     from '../pages/ShariahPage'
 import Sidebar         from './Sidebar'
 import Topbar          from './Topbar'
 import { useFavorites } from '../favorites'
@@ -25,6 +26,7 @@ const TITLES = {
   nccpl:     'Insider Wire',
   report:    'Today’s Brief',
   bestpicks: 'Best Picks',
+  shariah:   'Shariah KSE-100',
   pipeline:  'Run Pipeline',
   posts:     'Distribution',
   pricing:   'Subscription',
@@ -104,6 +106,7 @@ export default function Dashboard({ onLogout }) {
     posts:    PostsPage,
     pricing:  PricingPage,
     bestpicks: BestPicksPage,
+    shariah:  ShariahPage,
     admin:    AdminPage,
   }[page]
 

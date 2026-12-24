@@ -27,9 +27,16 @@ async function request(path, options = {}) {
     window.location.href = '/'
     throw new Error('Unauthorized')
   }
+  const isJson = (res.headers.get('content-type') || '').includes('application/json')
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(err.detail || 'Request failed')
+    const err = isJson ? await res.json().catch(() => ({})) : {}
+    throw new Error(err.detail || `${res.status} ${res.statusText} — ${path}`)
+  }
+  if (!isJson) {
+    // An HTML page instead of JSON means the request never reached the API
+    // (dev: missing Vite proxy entry; prod: VITE_API_BASE not set).
+    throw new Error(`API not reached for ${path} — got a web page instead of data. ` +
+      `Check the Vite proxy (dev) or VITE_API_BASE (prod) and that the backend is running.`)
   }
   return res.json()
 }
@@ -234,6 +241,40 @@ export const api = {
 
   // ── Best-stocks screener (admin / granted) ─────────────────────
   getBestPicks(topN = 15)           { return request(`/best-picks?top_n=${topN}`) },
+
+  // ── Shariah KSE-100 (universe · data · grounded analysis runs) ─
+  getShariahUniverse(versionId = null) {
+    return request(`/shariah/universe${versionId ? `?version_id=${versionId}` : ''}`)
+  },
+  getShariahVersions()              { return request('/shariah/universe/versions') },
+  proposeShariahUniverse()          { return request('/shariah/universe/propose', { method: 'POST' }) },
+  /** patch: {add:[{symbol,reason}], exclude:[{symbol,reason}], include:[symbol]} */
+  editShariahMembers(versionId, patch) {
+    return request(`/shariah/universe/${versionId}/members`, { method: 'PATCH', body: JSON.stringify(patch) })
+  },
+  finalizeShariahUniverse(versionId, notes = '') {
+    return request(`/shariah/universe/${versionId}/finalize`, { method: 'POST', body: JSON.stringify({ notes }) })
+  },
+  getShariahCoverage()              { return request('/shariah/data/coverage') },
+  startShariahBackfill(symbols = null, sessions = 200) {
+    return request('/shariah/data/backfill', { method: 'POST', body: JSON.stringify({ symbols, sessions }) })
+  },
+  /** body: {universe_version_id?, symbols?, force_fresh?, mode?: 'live'|'batch', model?, effort?} */
+  startShariahRun(body = {})        { return request('/shariah/runs', { method: 'POST', body: JSON.stringify(body) }) },
+  resumeShariahRun(runId)           { return request(`/shariah/runs/${runId}/resume`, { method: 'POST' }) },
+  pollShariahBatch(runId)           { return request(`/shariah/runs/${runId}/poll-batch`, { method: 'POST' }) },
+  getShariahRuns(limit = 30)        { return request(`/shariah/runs?limit=${limit}`) },
+  getShariahRun(runId)              { return request(`/shariah/runs/${runId}`) },
+  /** Token + USD accounting: run totals per meter/stage/billing/model, per sector, per stock. */
+  getShariahRunCosts(runId)         { return request(`/shariah/runs/${runId}/costs`) },
+  /** Best N BUY/ACCUMULATE calls: entry, stop, target + chance of target before stop (from history). */
+  getShariahTopPicks(runId, n = 10) { return request(`/shariah/runs/${runId}/top-picks?n=${n}`) },
+  getShariahVerdict(verdictId)      { return request(`/shariah/verdicts/${verdictId}`) },
+  compareShariahRuns(a, b)          { return request(`/shariah/compare?a=${a}&b=${b}`) },
+  getLlmStages()                    { return request('/shariah/llm/stages') },
+  setLlmStage(stage, model = null, effort = null) {
+    return request('/shariah/llm/stages', { method: 'POST', body: JSON.stringify({ stage, model, effort }) })
+  },
 
   // ── NCCPL Intelligence ────────────────────────────────────────
   getNccplInsiders()             { return request('/data/nccpl/insiders') },

@@ -88,6 +88,9 @@ celerybeat-schedule
 
 # Environments
 .env
+.env.*
+.env_*
+!.env.example
 .venv
 env/
 venv/
@@ -131,3 +134,4 @@ _bmad-output/
 
 # Local marketing drafts (publish manually, not via the repo)
 marketing/
+.neon

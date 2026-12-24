@@ -3,9 +3,13 @@ LLM provider switch + monthly usage limits for the per-request AI endpoints.
 
 - Admin picks a global default provider/model (stored in app_settings); any
   user can be given a per-user override (users.llm_provider/llm_model).
-- OpenAI works today. Anthropic is selectable but raises a clear 503 until an
-  ANTHROPIC_API_KEY (and the `anthropic` package) are present — the import is
-  lazy so its absence never breaks OpenAI-only runs.
+- Claude (Anthropic) is the default provider: Opus 5.5 for the trading
+  judgement endpoints. OpenAI stays selectable. Credentials come from
+  ANTHROPIC_API_KEY (or a local `ant auth login` profile); a clear 503 is
+  raised when none are configured.
+- Current Claude models reject `temperature`, so it is only sent to OpenAI.
+  Claude Opus/Sonnet 5.5 always think, and thinking counts toward max_tokens,
+  so the Anthropic path enforces a generous floor.
 - Rate limits meter two buckets per calendar month: 'deep' and 'selected'.
   Admins are exempt.
 """
@@ -23,11 +27,15 @@ from db.models import AppSetting, UsageCounter
 
 PROVIDER_MODELS = {
     "openai":    ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini"],
-    "anthropic": ["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5"],
+    "anthropic": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"],
 }
 
-DEFAULT_PROVIDER = "openai"
-DEFAULT_MODEL    = "gpt-4.1-mini"
+DEFAULT_PROVIDER = "anthropic"
+DEFAULT_MODEL    = "claude-opus-5-5"
+# Effort per Claude model for these single-shot endpoints (judgement → high).
+_CLAUDE_EFFORT = {"claude-opus-5-5": "high", "claude-fable-5-2": "high",
+                  "claude-sonnet-5-5": "medium", "claude-haiku-5-5": "low"}
+_CLAUDE_MIN_MAX_TOKENS = 16000
 DEFAULT_CAPS     = {"deep": 10, "selected": 20}
 # Per-user, per-DAY caps for the heavy pipeline triggers (vs. the monthly
 # DEFAULT_CAPS above which meter the AI analysis buckets).
@@ -64,7 +72,7 @@ def _write_setting(key: str, value: dict):
 
 
 def get_default() -> dict:
-    """Global default {provider, model}. Falls back to OpenAI mini."""
+    """Global default {provider, model}. Falls back to Claude Opus 5.5."""
     if _SETTING_DEFAULT not in _cache:
         val = _read_setting(_SETTING_DEFAULT) or {}
         _cache[_SETTING_DEFAULT] = {
@@ -118,13 +126,37 @@ def _openai_client():
 
 def _anthropic_client():
     try:
-        import anthropic
+        from agents import claude_client
     except ImportError:
         raise HTTPException(503, "Anthropic not configured — run `pip install anthropic`.")
-    key = os.getenv("ANTHROPIC_API_KEY")
-    if not key:
-        raise HTTPException(503, "Anthropic not configured — set ANTHROPIC_API_KEY in .env.")
-    return anthropic.Anthropic(api_key=key)
+    try:
+        return claude_client.client()
+    except Exception as e:  # e.g. no resolvable credentials
+        raise HTTPException(503, f"Claude not configured — set ANTHROPIC_API_KEY in .env ({e}).")
+
+
+def _claude_create(**kw):
+    import anthropic
+    try:
+        return _anthropic_client().messages.create(**kw)
+    except anthropic.AuthenticationError:
+        raise HTTPException(503, "Claude credentials were rejected — check ANTHROPIC_API_KEY.")
+
+
+def _claude_kwargs(model: str, system: str, user: str, max_tokens: int) -> dict:
+    return dict(
+        model=model,
+        max_tokens=max(max_tokens, _CLAUDE_MIN_MAX_TOKENS),
+        system=system,
+        messages=[{"role": "user", "content": user}],
+        output_config={"effort": _CLAUDE_EFFORT.get(model, "medium")},
+    )
+
+
+def _claude_text(msg) -> str:
+    if getattr(msg, "stop_reason", None) == "refusal":
+        raise HTTPException(502, "Claude declined this request.")
+    return "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
 
 
 def complete_json(provider: str, model: str, system: str, user: str,
@@ -148,15 +180,9 @@ def complete_json(provider: str, model: str, system: str, user: str,
         return json.loads(content), (resp.usage.total_tokens if resp.usage else 0)
 
     if provider == "anthropic":
-        client = _anthropic_client()
-        msg = client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            system=system + "\n\nReturn ONLY valid JSON — no markdown, no prose.",
-            messages=[{"role": "user", "content": user}],
-        )
-        text = "".join(getattr(b, "text", "") for b in msg.content).strip()
+        msg = _claude_create(**_claude_kwargs(
+            model, system + "\n\nReturn ONLY valid JSON — no markdown, no prose.", user, max_tokens))
+        text = _claude_text(msg)
         # Be forgiving if the model wraps the JSON in stray text.
         if not text.startswith("{"):
             i, j = text.find("{"), text.rfind("}")
@@ -186,15 +212,7 @@ def complete_text(provider: str, model: str, system: str, user: str,
         return resp.choices[0].message.content.strip()
 
     if provider == "anthropic":
-        client = _anthropic_client()
-        msg = client.messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-        )
-        return "".join(getattr(b, "text", "") for b in msg.content).strip()
+        return _claude_text(_claude_create(**_claude_kwargs(model, system, user, max_tokens)))
 
     raise HTTPException(400, f"Unknown provider '{provider}'.")
 

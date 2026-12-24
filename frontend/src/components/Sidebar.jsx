@@ -2,7 +2,7 @@ import {
   Activity, Globe, SearchCheck, Star,
   Newspaper, Eye, FileText, Trophy,
   Play, Send, CreditCard, Shield,
-  LogOut, X,
+  LogOut, X, ShieldCheck,
 } from 'lucide-react'
 
 /* Group identity colors — static class maps so Tailwind can see them. */
@@ -29,6 +29,7 @@ const GROUPS = [
       { id: 'news',      label: 'Newsroom',      Icon: Newspaper },
       { id: 'nccpl',     label: 'Insider Wire',  Icon: Eye },
       { id: 'report',    label: 'Today’s Brief', Icon: FileText },
+      { id: 'shariah',   label: 'Shariah KSE-100', Icon: ShieldCheck },
       { id: 'bestpicks', label: 'Best Picks',    Icon: Trophy, gated: 'bestpicks' },
     ],
   },

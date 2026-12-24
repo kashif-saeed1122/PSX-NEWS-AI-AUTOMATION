@@ -134,6 +134,8 @@ flowchart TD
 
 **Tier 2 (expensive, narrow):** GPT-4o gets the survivors plus the news briefing, sector rotation context, and a learning digest of its own past accuracy. The prompt **mandates tool calls** — `get_stock_signals(symbol)` and `get_insider_history(symbol)` for every BUY — so the model must ground each pick in actual indicator and insider data rather than pattern-matching on ticker vibes (`max_iter=60` to accommodate ~40 tool round-trips). Output is a Pydantic-validated `TradingReport` with a per-pick 6-step reasoning chain and PSX-specific rules baked in (±7.5% circuit breakers, T+2 settlement, Shariah exclusion criteria).
 
+> **Update (Dec 2026):** every LLM stage now runs as one structured Claude call through `agents/claude_client.py` (Opus 5.5 for the picker and deep dive, Sonnet 5.5 for news and content, Haiku 5.5 for triage; admin-overridable per stage). CrewAI was removed; the picker's tool data is prefetched onto every survivor row. See §13 for the Shariah KSE-100 engine.
+
 **One engine everywhere.** The CrewAI crew (`agents/`, config-driven via `agents.yaml`/`tasks.yaml` with prompt bodies in versioned `.md` files) is the production analysis engine for all three entry points: the web SSE pipeline, the custom-analysis endpoint (which injects hand-picked articles and an optional symbol-focus note into the same funnel), and the CLI. It began life as a contract-identical alternative to a legacy single-prompt path — same report schema, same tables — which made the swap a contained change and let the legacy path be deleted without touching the API or frontend. The crew loads all inputs DB-first (`db/reads.py`) and exposes a staged session (`PsxPipelineSession`: prepare → news → triage → report) so the SSE endpoint can stream progress between tiers.
 
 **Hard-won LLM lessons encoded here:** OpenAI structured outputs reject Pydantic length/range constraints and `List[dict]` fields, so schemas stay constraint-light; per-stage `max_tokens` budgets are explicit (triage 4k, news 8k, picker/writer 16k) because undersized caps throw `LengthFinishReasonError` mid-run.
@@ -253,4 +255,25 @@ Every persisted pick is graded after the next trading session against actual pri
 - **Horizontal scale:** requires externalizing the pipeline lock + SSE state (Postgres advisory locks or Redis pub/sub).
 
 ---
+
+## 13. Shariah KSE-100 engine (`agents/shariah/`, `backend/routers/shariah.py`)
+
+A separate, every-stock analysis of the Shariah-compliant KSE-100 constituents, built to resist hallucination and to keep every input and output inspectable.
+
+| Layer | What it does | Where it is saved |
+|---|---|---|
+| Universe | KSE100 ∩ KMIALLSHR from PSX's public screener (`scrapers/psx_screener.py`); admin edits with reasons; finalize → immutable, numbered, grouped by PSX sector | `shariah_universe_versions`, `shariah_universe_members` |
+| Data | Latest ≤200 daily sessions per stock (yfinance backfill; PSX scrape wins on the same day) + quality flags | `stock_prices.source`, `data_quality_reports` |
+| Features | Deterministic indicators from the 200 sessions (pure pandas) | `feature_snapshots` |
+| Evidence | One pack per stock; every fact has an ID (T/P/N/I/S/H/M/D). News: 30-day lookback, decay by event class, "priced-in" check | `evidence_items` |
+| Analyst | One isolated Claude Opus 5.5 call per stock (`messages.parse`, cached system prompt `prompts/shariah_stock_analyst.md`, versioned) | `llm_calls` |
+| Validator | Cited IDs exist; every written number is in the pack; price-level order; R:R ≥ 1.5; ATR-based stop; confidence caps for short or stale data; one repair retry, then `failed` | `stock_verdicts.validation` |
+| Ranker | Deterministic composite, overall and per sector; failed verdicts excluded | `run_rankings` |
+| Runs | Durable stage machine per task (pending → … → validated), advisory lock per universe version, resume, result reuse by `input_hash`, live or Message Batches mode | `analysis_runs`, `analysis_tasks` |
+
+A result is pinned by universe version + prompt version/sha + feature version + model + data date, so two runs can be compared (`/shariah/compare`). CLI: `python -m agents.shariah.run [--symbols …] [--batch | --poll RUN] [--resume RUN] [--dry-run]`. Backfill: `python -m scrapers.price_backfill`.
+
+**Price data:** PSX retired `/market-watch` (HTTP 404). Daily and historical prices now come from the official PSX market-summary files (`/download/mkt_summary/YYYY-MM-DD.Z`, every listed symbol, OHLCV + LDCP; `scrapers/psx_market_summary.py`). The daily scrape falls back to that file automatically (same row shape, index membership from `/screener`), and the 200-session backfill downloads one file per trading day for the whole market. yfinance only tops up a symbol still short of history. Bonus/rights/split (and large dividend) ex-dates are back-adjusted at read time using PSX's own LDCP (`features.adjust_corporate_actions`).
+
+**Batching + cost accounting:** runs default to the Message Batches API (50% off every meter), watched automatically until results arrive (watchers re-attach on API restart); failed or refused items and repairs go live. Every model call stores its four billing meters (uncached input, cache write at 1.25x, cache read, output incl. thinking), billing mode and exact USD (`llm_calls`). `GET /shariah/runs/{id}/costs` rolls these up per meter, stage, billing mode, model, PSX sector and stock, with live-price equivalent, batch savings, cache-hit ratio, reuse savings and spend on failed tasks. The main pipeline records the same per-stage meters in `pipeline_runs.usage` / `cost_usd`.
 

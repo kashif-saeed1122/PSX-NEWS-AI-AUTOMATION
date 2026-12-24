@@ -34,14 +34,14 @@ WATCHLIST = [
     "HUBC", "KAPCO", "NBP", "BAHL", "MEBL", "NESPL",
 ]
 
-# Shariah KMI-30 stocks (hardcoded list)
-KMI30_STOCKS = [
-    "OGDC", "PPL", "MARI", "POL", "ENGRO", "EFERT", "FFC",
-    "LUCK", "MLCF", "DGKC", "CHCC", "HUBC", "KAPCO", "NCPL",
-    "PSO", "APL", "HASCOL", "SHEL", "SEARL", "GLAXO",
-    "NESPL", "COLG", "UNILEVER", "ICI", "LOTCHEM", "FFBL",
-    "FCCL", "KOHC", "POWER", "ATRL",
-]
+def kmi30_stocks() -> list[str]:
+    """Current KMI-30 constituents from PSX's own LISTED IN field (DB).
+    Replaces a stale hardcoded list that drifted with each index recomposition."""
+    try:
+        from agents.shariah.universe import kmi30_symbols
+        return kmi30_symbols()
+    except Exception:
+        return []
 
 _PERIOD_MAP = {
     "1D":  {"period": "5d",  "interval": "15m", "daily": False},

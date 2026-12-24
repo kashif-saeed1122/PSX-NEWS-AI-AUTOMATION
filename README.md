@@ -21,20 +21,20 @@ Every day it scrapes news, prices, and insider filings for ~480 listed companies
 | 📣 Distribution | Auto-generates 4 content tiers (FB teaser → free WhatsApp → paid WhatsApp → comprehensive report) and can auto-post via Graph API / Twilio |
 | 💳 Monetization | FREE / BASIC / PRO tiers, 7-day trials, manual JazzCash/EasyPaisa/bank payments (built for a market without Stripe), admin approval console, per-user LLM model overrides and usage quotas |
 
-**Stack:** FastAPI · SQLAlchemy 2 + Alembic · Postgres (Neon) · React 18 + Vite + Tailwind · TradingView lightweight-charts · OpenAI (GPT-4o / 4.1-mini) · CrewAI · yfinance + pandas-ta · Playwright · Docker · Cloudflare Workers/Pages or Render
+**Stack:** FastAPI · SQLAlchemy 2 + Alembic · Postgres (Neon) · React 18 + Vite + Tailwind · TradingView lightweight-charts · Claude (Opus 5.5 / Sonnet 5.5 / Haiku 5.5, Anthropic SDK) · yfinance + pandas-ta · Playwright · Docker · Cloudflare Workers/Pages or Render
 
 ---
 
 ## 🧠 How the AI engine works
 
-The analysis engine is a **multi-agent CrewAI crew** (agents and tasks defined in YAML, prompt bodies in versioned markdown) shaped as a cost funnel — expensive model tokens are spent only on stocks that survive cheap screens:
+The analysis engine is a **staged Claude pipeline** (roles and output contracts in YAML, prompt bodies in versioned markdown, one structured call per stage via `agents/claude_client.py`) shaped as a cost funnel — expensive model tokens are spent only on stocks that survive cheap screens:
 
 ```mermaid
 flowchart TD
     A["~480 listed stocks"] -->|"Tier 0 — deterministic, $0<br/>pandas-ta scoring + sector caps + Shariah reserve"| B["~80 candidates"]
-    B -->|"Tier 1 — GPT-4.1-mini triage<br/>concurrent batches, keep/drop + conviction"| C["~30 survivors"]
-    C -->|"Tier 2 — GPT-4o deep dive<br/>mandatory tool calls per BUY"| D["Trading report<br/>10 BUY + 10 AVOID × 2 portfolios"]
-    D -->|"Content Writer — GPT-4.1-mini"| E["4-channel content bundle"]
+    B -->|"Tier 1 — Claude Haiku 5.5 triage<br/>concurrent batches, keep/drop + conviction"| C["~30 survivors"]
+    C -->|"Tier 2 — Claude Opus 5.5 deep dive<br/>signals + NCCPL prefetched onto every row"| D["Trading report<br/>10 BUY + 10 AVOID × 2 portfolios"]
+    D -->|"Content Writer — Claude Sonnet 5.5"| E["4-channel content bundle"]
 ```
 
 The same crew powers all three entry points — the dashboard's SSE pipeline (each tier streams its progress live to the step tracker), the custom-analysis endpoint (hand-picked articles + symbol focus), and the CLI. All agent inputs load from Postgres, every LLM boundary is Pydantic-validated, and every pick is graded against the next session so the crew reads its own accuracy record before making new calls. Full detail in the [System Design doc](docs/SYSTEM_DESIGN.md).
@@ -152,9 +152,11 @@ Only `DATABASE_URL` and `OPENAI_API_KEY` are required. The full annotated list l
 ├── backend/            FastAPI app — all endpoints, auth (JWT + tiers), LLM router,
 │                       yfinance+pandas-ta stock data, composite screener
 ├── frontend/           React 18 + Vite + Tailwind dashboard (12 pages, light fintech theme)
-├── agents/             CrewAI 3-tier analysis crew — the production engine for the web
-│                       pipeline, custom analysis, and CLI (config-driven agents,
-│                       .md prompts, Pydantic schemas, technical-screen + triage skills)
+├── agents/             3-tier Claude analysis pipeline — the production engine for the web
+│                       pipeline, custom analysis, and CLI (config-driven roles, .md prompts,
+│                       Pydantic schemas, technical-screen + triage skills, per-stage model map)
+│   └── shariah/        Shariah KSE-100 engine: versioned universe, 200-session features,
+│                       evidence packs, cited verdicts + validator, durable resumable runs
 ├── scrapers/           News RSS, PSX Data Portal, NCCPL insider/FIPI (Playwright + Vision OCR)
 ├── senders/            Facebook Graph API poster, WhatsApp (Twilio) sender
 ├── db/                 SQLAlchemy models, read layer (reads.py), write layer (repository.py)

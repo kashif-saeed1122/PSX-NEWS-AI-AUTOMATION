@@ -1,15 +1,14 @@
 """
-CrewAI @tool wrappers — ONLY for callables the Stock Picker should choose
-to invoke mid-reasoning. Everything else stays as plain functions injected
-into task descriptions via inputs=.
+Per-symbol signal / insider lookups.
 
-Keep this surface minimal. Each tool here is a regression risk: if the LLM
-skips it, behaviour degrades.
+These were CrewAI @tool wrappers the Stock Picker had to call ~40 times per
+run. The pipeline now prefetches the same data onto every survivor row
+(agents/crew.py), so these are plain helpers — still used for the shared
+signals cache and handy for ad-hoc per-symbol lookups.
 """
 
 from __future__ import annotations
 
-from crewai.tools import tool
 from scrapers import price_history as ph
 from agents.skills import data_loaders
 
@@ -35,7 +34,6 @@ def clear_signals_cache() -> None:
     _SIGNALS_CACHE.clear()
 
 
-@tool("Get technical signals for one PSX stock")
 def get_stock_signals(symbol: str) -> dict:
     """Return RSI / SMA / volume / trend signals for the given PSX symbol.
 
@@ -65,10 +63,22 @@ def get_stock_signals(symbol: str) -> dict:
     return all_sig.get(sym, {"error": f"no history for {symbol}"})
 
 
-@tool("Get insider buy/sell history for one PSX stock")
+_NCCPL_CACHE: dict = {"ts": 0.0, "val": None}
+_NCCPL_TTL = 300.0
+
+
+def _nccpl_cached() -> dict:
+    """NCCPL payload, loaded at most once per 5 minutes (was: one DB load per tool call)."""
+    import time
+    now = time.time()
+    if _NCCPL_CACHE["val"] is None or now - _NCCPL_CACHE["ts"] > _NCCPL_TTL:
+        _NCCPL_CACHE.update(val=data_loaders.load_nccpl(), ts=now)
+    return _NCCPL_CACHE["val"]
+
+
 def get_insider_history(symbol: str) -> dict:
     """Return any NCCPL insider transactions and FIPI flows for the given symbol."""
-    nccpl = data_loaders.load_nccpl()
+    nccpl = _nccpl_cached()
     sym = symbol.upper()
 
     def _find(items: list[dict]) -> list[dict]:

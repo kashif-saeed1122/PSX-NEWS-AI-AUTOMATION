@@ -5,6 +5,8 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
+    // Allow public tunnel URLs (cloudflared quick tunnel / ngrok) for remote testing
+    allowedHosts: ['.trycloudflare.com', '.ngrok-free.app', '.lhr.life', '.pinggy.link'],
     proxy: {
       '/auth':          'http://localhost:8000',
       '/data':          'http://localhost:8000',
@@ -18,6 +20,7 @@ export default defineConfig({
       '/runs':          'http://localhost:8000',
       '/best-picks':    'http://localhost:8000',
       '/favorites':     'http://localhost:8000',
+      '/shariah':       'http://localhost:8000',
     }
   }
 })

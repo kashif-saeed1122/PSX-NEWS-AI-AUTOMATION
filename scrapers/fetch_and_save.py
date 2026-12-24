@@ -398,9 +398,21 @@ def fetch_psx_portal():
         if tables:
             for table in tables:
                 stocks.extend(parse_table_to_records(table))
+        print(f"  -> All Stocks (market-watch): {len(stocks)} records (HTTP {r.status_code})")
+
+        # PSX retired /market-watch (HTTP 404). Fall back to the official daily
+        # market-summary file (OHLCV + LDCP for every symbol) merged with index
+        # membership from the public screener — same row shape as before.
+        if not stocks:
+            from scrapers.psx_market_summary import legacy_rows
+            summary_date, stocks = legacy_rows()
+            if stocks:
+                result["all_stocks_source"] = "psx_market_summary"
+                result["all_stocks_date"] = summary_date.isoformat()
+                result["listed_in_available"] = any(s.get("LISTED IN") for s in stocks)
+                print(f"  -> All Stocks (official market summary {summary_date}): {len(stocks)} records")
 
         result["all_stocks"] = stocks
-        print(f"  -> All Stocks: {len(stocks)} records (HTTP {r.status_code})")
 
         # Group by index (LISTED IN field may contain comma-separated index names)
         by_index = {}
@@ -528,8 +540,12 @@ def fetch_psx_portal():
 
     data = save_json("04_psx_data_portal.json", result)
     stocks = data.get("all_stocks") or []
-    safe(upsert_stocks_from_psx, stocks)
-    safe(upsert_stock_prices, stocks)
+    # Don't overwrite stored index membership with blanks if the screener was down.
+    if data.get("listed_in_available", True):
+        safe(upsert_stocks_from_psx, stocks)
+    # Stamp candles with the session they belong to (the summary may be yesterday's).
+    price_day = datetime.strptime(data["all_stocks_date"], "%Y-%m-%d").date() if data.get("all_stocks_date") else None
+    safe(upsert_stock_prices, stocks, price_day)
     safe(upsert_index_snapshots, data.get("indices_live") or {})
     return data
 

@@ -704,8 +704,9 @@ def price_signals() -> dict:
     from scrapers.price_history import compute_signals
     with SessionLocal() as session:
         rows = session.execute(text(
-            "SELECT symbol, ts, open, high, low, close, volume FROM stock_prices "
-            "ORDER BY symbol, ts ASC"
+            "SELECT symbol, ts, open, high, low, close, volume FROM ("
+            "  SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY ts DESC) AS rn FROM stock_prices"
+            ") t WHERE rn <= 260 ORDER BY symbol, ts ASC"
         )).mappings().all()
     by_sym: dict[str, list] = {}
     for r in rows:
@@ -724,8 +725,10 @@ def price_signals_for(symbol: str) -> dict:
     from scrapers.price_history import compute_signals
     with SessionLocal() as session:
         rows = session.execute(text(
-            "SELECT ts, open, high, low, close, volume FROM stock_prices "
-            "WHERE symbol = :s ORDER BY ts ASC"
+            "SELECT ts, open, high, low, close, volume FROM ("
+            "  SELECT ts, open, high, low, close, volume FROM stock_prices"
+            "  WHERE symbol = :s ORDER BY ts DESC LIMIT 260"
+            ") t ORDER BY ts ASC"
         ), {"s": symbol.upper()}).mappings().all()
     candles = [{
         "date":   r["ts"].strftime("%Y-%m-%d"),

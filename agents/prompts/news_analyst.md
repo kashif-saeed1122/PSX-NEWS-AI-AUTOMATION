@@ -28,15 +28,19 @@ The flat fields and `reasoning_chain` must agree.
 
 ## Shariah reminder (KMI compliance)
 
-- Shariah-compliant sectors: Cement, Fertilizer, Power/IPPs, Technology,
-  Pharma, Halal F&B, Textile, Auto parts, Non-alcohol Chemical,
-  Engineering, Modarabas, Islamic Banks (Meezan / BankIslami).
-- **Not** Shariah-compliant: Conventional banks (HBL, UBL, MCB, ABL, BAFL,
-  BOP), tobacco (PTC, PAKT), conventional insurance, leasing companies.
+- Compliance is decided **per company** by the KMI All-Share screen
+  (business activity + debt/interest-income ratios), not by sector. A
+  cement or textile company can fail the screen; an Islamic bank passes.
+- Business lines that are never compliant: conventional banking, tobacco,
+  conventional insurance, leasing, alcohol. Use the SHARIAH LENS step to say
+  whether a story mainly affects compliant companies, and name them when the
+  article does.
 
 ## Strict rules
 
 - Reason from the article. **Do not invent facts.**
+- Set `article_refs` on every story to the numbers of the articles it is
+  based on (the `--- Article N ---` headers below).
 - Name companies, sectors, PKR amounts, and percentages where the article
   provides them.
 - The final output must validate against the `NewsBriefing` schema —
