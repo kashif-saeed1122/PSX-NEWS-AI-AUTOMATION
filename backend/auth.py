@@ -101,11 +101,20 @@ def get_user_by_id(session, user_id: str | uuid.UUID) -> Optional[User]:
     return session.query(User).filter(User.id == uid).first()
 
 
+def _sync_admin_password(row, plain: str) -> bool:
+    """Make the stored hash match `plain` (ADMIN_PASSWORD from .env).
+    Returns True if it had to change, so .env stays the source of truth."""
+    if verify_password(plain, row.password_hash or ""):
+        return False
+    row.password_hash = hash_password(plain)
+    return True
+
+
 def ensure_admin_user() -> User:
     """Idempotent — creates the env-admin as an admin user on first boot.
     Lets existing tooling (CLI scripts, tests) keep using ADMIN_USERNAME/PASSWORD.
-    If the admin row already exists (e.g. seeded before is_admin existed), it is
-    upgraded to is_admin=True so the bootstrap account is always a real admin.
+    If the admin row already exists, it is upgraded to is_admin=True and its
+    password is re-synced to ADMIN_PASSWORD, so changing .env rotates it.
     """
     with SessionLocal() as session:
         existing = (
@@ -114,8 +123,11 @@ def ensure_admin_user() -> User:
             .first()
         )
         if existing:
+            changed = _sync_admin_password(existing, ADMIN_PASS)
             if not existing.is_admin:
                 existing.is_admin = True
+                changed = True
+            if changed:
                 session.commit()
                 session.refresh(existing)
             return existing

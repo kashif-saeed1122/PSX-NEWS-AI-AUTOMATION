@@ -174,7 +174,7 @@ class RunBody(BaseModel):
 
 
 @router.post("/runs")
-def create_and_start_run(body: RunBody, user: User = Depends(current_user)):
+def create_and_start_run(body: RunBody, user: User = Depends(require_admin)):
     from agents import claude_client
     from agents.shariah import orchestrator
     is_admin = bool(getattr(user, "is_admin", False))
@@ -195,7 +195,7 @@ def create_and_start_run(body: RunBody, user: User = Depends(current_user)):
 
 
 @router.post("/runs/{run_id}/resume")
-def resume(run_id: str, user: User = Depends(current_user)):
+def resume(run_id: str, user: User = Depends(require_admin)):
     from agents.shariah import orchestrator
     _uuid(run_id)
     with SessionLocal() as s:

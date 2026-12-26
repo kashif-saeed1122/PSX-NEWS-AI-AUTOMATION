@@ -174,35 +174,37 @@ export default function AnalysisTab({ runId, onRunChange }) {
     <div className="space-y-5">
       <ErrorNote error={error} />
 
-      <div className="panel p-4 flex flex-wrap items-end gap-3">
-        <div>
-          <div className="eyebrow-accent">New analysis run</div>
-          <div className="text-xs text-secondary mt-0.5">Every stock in the active universe gets a grounded verdict, then deterministic rankings.</div>
-        </div>
-        <div className="flex-1" />
-        <div>
-          <label className="field-label">Mode</label>
-          <select className="field" value={opts.mode} onChange={e => setOpts({ ...opts, mode: e.target.value })}>
-            <option value="batch">Batch — 50% cheaper (usually under 1 hour, max 24h)</option>
-            <option value="live">Live — full price, results in minutes</option>
-          </select>
-        </div>
-        {admin && (
+      {admin && (   /* paid runs are admin-only */
+        <div className="panel p-4 flex flex-wrap items-end gap-3">
           <div>
-            <label className="field-label">Model (A/B)</label>
-            <select className="field" value={opts.model} onChange={e => setOpts({ ...opts, model: e.target.value })}>
-              {MODELS.map(m => <option key={m} value={m}>{m || 'Stage default'}</option>)}
+            <div className="eyebrow-accent">New analysis run</div>
+            <div className="text-xs text-secondary mt-0.5">Every stock in the active universe gets a grounded verdict, then deterministic rankings.</div>
+          </div>
+          <div className="flex-1" />
+          <div>
+            <label className="field-label">Mode</label>
+            <select className="field" value={opts.mode} onChange={e => setOpts({ ...opts, mode: e.target.value })}>
+              <option value="batch">Batch — 50% cheaper (usually under 1 hour, max 24h)</option>
+              <option value="live">Live — full price, results in minutes</option>
             </select>
           </div>
-        )}
-        <label className="flex items-center gap-2 text-xs text-secondary pb-2">
-          <input type="checkbox" checked={opts.force_fresh} onChange={e => setOpts({ ...opts, force_fresh: e.target.checked })} />
-          Don't reuse identical-input verdicts
-        </label>
-        <button className="btn btn-primary" onClick={start} disabled={starting || run?.status === 'running'}>
-          {starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />} Run analysis
-        </button>
-      </div>
+          {admin && (
+            <div>
+              <label className="field-label">Model (A/B)</label>
+              <select className="field" value={opts.model} onChange={e => setOpts({ ...opts, model: e.target.value })}>
+                {MODELS.map(m => <option key={m} value={m}>{m || 'Stage default'}</option>)}
+              </select>
+            </div>
+          )}
+          <label className="flex items-center gap-2 text-xs text-secondary pb-2">
+            <input type="checkbox" checked={opts.force_fresh} onChange={e => setOpts({ ...opts, force_fresh: e.target.checked })} />
+            Don't reuse identical-input verdicts
+          </label>
+          <button className="btn btn-primary" onClick={start} disabled={starting || run?.status === 'running'}>
+            {starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />} Run analysis
+          </button>
+        </div>
+      )}
 
       {loading && <div className="flex items-center gap-2 text-secondary text-sm"><Loader2 className="w-4 h-4 animate-spin" /> Loading run…</div>}
       {!loading && !run && (

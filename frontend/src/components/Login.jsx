@@ -37,7 +37,7 @@ export default function Login({ onLogin, onSwitchToSignup }) {
           Enter the trading desk.
         </h2>
         <p className="text-muted text-sm mb-8">
-          Internal access only · admin / admin123 by default.
+          Internal access only · use the admin login from your .env.
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-5">

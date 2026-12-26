@@ -125,11 +125,11 @@ export default function NewsPage() {
     try {
       const res = await api.refreshNews()
       setFailed((res.sources || []).filter(s => !s.ok))
+      load()
     } catch (e) {
-      setError(e.message)
+      setError(`News refresh failed: ${e.message}`)
     } finally {
       setRefreshing(false)
-      load()
     }
   }
 

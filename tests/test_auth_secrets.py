@@ -47,3 +47,26 @@ def test_token_carries_no_tier():
     import uuid
     claims = auth.decode_token(auth.make_token(uuid.uuid4(), "owner@example.com"))
     assert claims["email"] == "owner@example.com" and "tier" not in claims
+
+
+def test_no_default_password_hint_in_frontend():
+    for path in (ROOT / "frontend" / "src").rglob("*.js*"):
+        assert "admin123" not in path.read_text(encoding="utf-8"), path
+
+
+def test_admin_password_follows_env():
+    class Row:
+        password_hash = auth.hash_password("old-pass")
+    row = Row()
+    assert auth._sync_admin_password(row, "new-pass") is True
+    assert auth.verify_password("new-pass", row.password_hash)
+    assert auth._sync_admin_password(row, "new-pass") is False
+
+
+def test_env_example_leaves_secrets_blank():
+    values = {}
+    for line in (ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.lstrip().startswith("#"):
+            k, v = line.split("=", 1)
+            values[k.strip()] = v.strip()
+    assert values.get("JWT_SECRET_KEY") == "" and values.get("ADMIN_PASSWORD") == ""

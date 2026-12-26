@@ -54,3 +54,19 @@ def test_no_tier_gates_or_quota_module_left():
     for rel in ("backend/main.py", "backend/routers/shariah.py", "backend/auth.py"):
         text = (root / rel).read_text(encoding="utf-8")
         assert "require_tier" not in text and "TIER_RANK" not in text, rel
+
+
+def test_paid_shariah_runs_are_admin_only():
+    code = (
+        "import json\n"
+        "from backend.routers.shariah import router\n"
+        "from backend.auth import require_admin\n"
+        "out = {}\n"
+        "for r in router.routes:\n"
+        "    if getattr(r, 'path', '') in ('/shariah/runs', '/shariah/runs/{run_id}/resume') and 'POST' in getattr(r, 'methods', set()):\n"
+        "        out[r.path] = any(d.call is require_admin for d in r.dependant.dependencies)\n"
+        "print(json.dumps(out))\n"
+    )
+    r = run_isolated(code, ENV)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == {"/shariah/runs": True, "/shariah/runs/{run_id}/resume": True}
