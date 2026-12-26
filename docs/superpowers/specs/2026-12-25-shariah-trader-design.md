@@ -44,6 +44,7 @@ The owner made these on 2026-12-25 and 2026-12-26:
 | Stage order | As in §7. |
 | Baseline coverage | From stage 3 the current engine runs on **all 297 stocks** every day the analysis runs. That costs about $4.20 a day; the owner chose it over the 66 KSE-100 Shariah stocks at about $0.93. Its graded record is the baseline the desk must beat. |
 | Testing the AI | **The AI is judged only on new data.** It is never re-run on past days, so its track record is its live record. |
+| Shortlist and chance % | A shortlist of **up to 10** calls, ranked by expected profit after costs. It is never padded to 10. Each call shows the **chance of hitting the target before the stop**. From stage 3 the chance is a historical figure computed in code from prices since 2021, checked out of sample and shown with its sample size. Stage 6 replaces it with the system's own live hit rates (§5.5). Agreed 2026-12-26, after input from a friend who trades. |
 | Choosing stocks | **Every AI run can be limited to stocks the owner chooses**: a number, a sector, a saved list, or hand-picked stocks. That lets the owner test on a few stocks and check the results. The defaults (all 297 for the baseline; the desk's flagged stocks during the trial) are only defaults. See §5.3. |
 
 Defaults Claude proposed and the owner did not object to (all of them configurable):
@@ -200,7 +201,7 @@ Universe (KMI All Share, versioned)
   - the stop is 0.8–3× ATR away;
   - the target is reachable within the horizon;
   - one repair attempt, then the call is failed.
-- **Retired with the desk:** `probability.py`'s in-sample "chance %" (audit A4), replaced by calibrated hit rates from the track record (stage 6). Also the two competing "best" lists (A4).
+- **Already gone by then:** `probability.py`'s in-sample "chance %" (audit A4), replaced in stage 3 by the historical chance (§5.5). **Retired with the desk:** the second, competing "best" list (A4). The desk ranks with the stage-3 shortlist rule.
 
 ### 5.5 Calls, the journal and grading (stage 3)
 
@@ -244,6 +245,25 @@ A call counts as a **win** if its result, after costs, is positive.
 - **The owner's trades** are graded on their actual fills.
 - Grading the current engine's calls starts as soon as stage 3 lands. It runs on all 297 stocks (§2), and its record becomes **the baseline** the desk must beat.
 
+**Chance of hitting the target** (stage 3; the method is *Claude's call*):
+- It is computed in code and never asked of the model.
+- **The question:** for a BUY/ACCUMULATE call, how often did similar past cases reach target 1 before the stop, within the call's horizon? It uses the same rules as the grading table: entry must trigger, a day touching both stop and target counts as a loss, gaps fill at the open, and the 0.5% cost applies.
+- **Similar past cases** come from every universe stock's adjusted daily history since 2021, not one stock's 200 days. They are grouped by:
+  - stop distance and target distance, both in ATR multiples;
+  - horizon;
+  - liquidity bucket;
+  - market mood once stage 5 has it.
+- **Point in time:** only history before the call's `data_as_of` is used.
+- **Out of sample:** groups are built on 2021–2024 and checked on 2025 onward. A group whose checked hit rate misses its stated one by more than a set tolerance, or that has too few cases, shows **"not enough evidence"** instead of a number.
+- **Shown with its sample size**, e.g. "52% (from 1,240 similar past cases, 2021–2026)", and labelled historical. It is not a promise. A figure near 90%+ on a swing target should be treated as a warning sign.
+- It replaces `probability.py`'s in-sample figure (audit A4) in stage 3.
+- **Stage 6:** once the system's own graded calls in a group pass the lesson gate (§5.8), the live hit rate is shown beside the historical one. When the live rate has enough calls, it replaces the historical one.
+
+**The shortlist:**
+- At most 10 calls, ranked by **expected profit after costs**: chance × reward − (1 − chance) × risk − cost, in % of entry.
+- Only calls with positive expected profit qualify, so fewer than 10 is normal and the list is never padded.
+- Calls showing "not enough evidence" are listed after the ranked ones, and are marked.
+
 **The journal** (personal data): per call, the owner's decision (took / skipped / changed) with a reason. Fills: buy and sell date, price and quantity. Positions are derived from the fills.
 - **Positions that don't come from a call** (*Claude's call*), such as holdings bought before the system, can be entered too. The owner may give a stop. If they don't, the risk manager counts risk using a suggested stop at 2× ATR below the last close, and flags it.
 
@@ -281,7 +301,7 @@ Later, and only if the track record shows the current inputs aren't enough: MUFA
 - **Weekly review** (Sonnet) of the graded calls. What worked, what failed, which evidence types predicted outcomes, which setups keep failing.
 - **Lessons** are stored with their scope (stock, sector, setup, regime), the calls they came from, the statistic and the sample size. A lesson is used only after a minimum sample: by default at least 20 graded calls across at least 8 different weeks, because calls on the same day move together. Lessons expire after 90 days unless they are re-validated.
 - **Relevant lessons** are fed into the analyst's evidence as items with IDs.
-- **Calibration:** stated confidence is mapped to realised hit rates and shown on calls once samples allow.
+- **Calibration:** stated confidence is mapped to realised hit rates and shown on calls once samples allow. The system's live hit rates join, then replace, the historical chance % from stage 3 (§5.5).
 - **Measuring changes** (*Claude's call*). The AI is never re-run on past days, so:
   - code weights (screen and ranking) may be tuned from outcomes, but are adopted only after a code re-run of past days shows an out-of-sample improvement;
   - a prompt or model change first runs **in shadow** (a test run, §5.3) beside the current version, on new data, on stocks the owner chooses, within the daily cap. It is adopted only when its graded calls beat the current version's on the same stocks and days.
@@ -319,10 +339,10 @@ Each stage gets its own design (short for small stages), the owner's approval, a
 |---|---|---|---|
 | 1 | **Clean slate** | Tier-1 cleanup. Removal of the Tier-2 parts already retired by decision (§8). Remove the default secret and admin password fallbacks. Code only; no database tables dropped. | The removed code is gone in reviewed commits. The app refuses to start without `JWT_SECRET` and the admin password. Remaining tests pass. The Shariah page works end to end, checked with a one-stock run. |
 | 2 | **Fresh prices and run control** | Switch the universe rule from KSE100 ∩ KMIALLSHR (`agents/shariah/universe.py`) to all of KMI All Share, for data, features and code-only status. PKT trading calendar with PSX holidays. Price history from 2021 to the latest session for all equities (2018–2020 if the old layout is easy to parse). KMI-30 and other index history (§10). Ingestion ledger and data-status panel. Refresh and Analyse buttons with the stock picker, saved lists and the pre-run summary. Stale-data gate. Notifications. Jobs outside HTTP with one lock. Schedule built and off. Every page moves to canonical candles; the yfinance path is removed. History check for audit B11. | The refresh button fills every missing session. The panel shows each source's freshness. A stale run is flagged. A run on 3 hand-picked stocks analyses only those, and its actual cost is close to the estimate. The same stock shows the same price and indicators on every page. The current engine runs on the new pipeline. |
-| 3 | **Honest track record** | Uneditable call records with numeric levels, call events, one open call per stock, exit rules. Grading engine per §5.5, with tests for each rule. KMI-30 comparison and costs. Journal (decisions, fills, positions, including positions that don't come from a call). Record and test runs. Track-record page with filters by run, saved list and run type. Run report. Code baseline v0. Re-running past days for code parts. Daily grading of the current engine and the code baseline starts. | Every call is graded only on later candles; tests cover every row of the grading table and the exit rules. The owner can record a decision, fills and an outside position. The page shows the system, owner and code-baseline records by horizon, sector and liquidity bucket. A test run on chosen stocks is graded and shown apart from the record. A past day can be re-run for code parts. |
+| 3 | **Honest track record** | Uneditable call records with numeric levels, call events, one open call per stock, exit rules. Grading engine per §5.5, with tests for each rule. KMI-30 comparison and costs. Journal (decisions, fills, positions, including positions that don't come from a call). Record and test runs. Track-record page with filters by run, saved list and run type. Run report. Code baseline v0. Historical chance % (replaces `probability.py`) and the up-to-10 shortlist ranked by expected profit (§5.5). Re-running past days for code parts. Daily grading of the current engine and the code baseline starts. | Every call is graded only on later candles; tests cover every row of the grading table and the exit rules. The owner can record a decision, fills and an outside position. The page shows the system, owner and code-baseline records by horizon, sector and liquidity bucket. A test run on chosen stocks is graded and shown apart from the record. A past day can be re-run for code parts. Every BUY/ACCUMULATE call shows a chance % with its sample size (or "not enough evidence"), built only from data before `data_as_of`, and the out-of-sample check is visible. The shortlist holds at most 10 calls with positive expected profit. |
 | 4 | **Original sources** | PSX announcements (including insider trades via Sonnet), SBP rate and MPS dates, KMI recompositions, news ticker matching. Each with ledger entries and point-in-time stamps. | Each source appears in the ledger and the pre-run summary. Items carry publish and ingest times. Ticker matching passes tests for POL/"policy", UBL/"public" and ISL/"Islamabad". New items appear as evidence in the current engine. |
-| 5 | **Trading desk** | §5.4: screen and triggers, market view, analyst v2, investigator and critic, risk manager, validator updates, on-demand analysis. A live trial against the current engine. Retire `probability.py` chance % and the duplicate ranking. *Claude's call:* by default, during the trial the current engine runs only on the stocks the desk analyses that day. The owner can instead pick the trial stocks. That keeps both within the $5 cap; keeping it on all 297 would need about $6–8 a day. | Calls meet the brief's §3 acceptance criteria. Cost stays within the cap. Desk and current engine run side by side on new data, on the same stocks and days, for at least 8 weeks. The owner then decides adoption with the numbers in front of them. |
-| 6 | **Learning loop** | §5.8. | Lessons show their source calls and sample sizes. Calibration is shown. Code weight changes are adopted only with re-run proof; prompt and model changes only after a shadow run on new data. The change log lists every behaviour change. |
+| 5 | **Trading desk** | §5.4: screen and triggers, market view, analyst v2, investigator and critic, risk manager, validator updates, on-demand analysis. A live trial against the current engine. Retire the duplicate ranking. *Claude's call:* by default, during the trial the current engine runs only on the stocks the desk analyses that day. The owner can instead pick the trial stocks. That keeps both within the $5 cap; keeping it on all 297 would need about $6–8 a day. | Calls meet the brief's §3 acceptance criteria. Cost stays within the cap. Desk and current engine run side by side on new data, on the same stocks and days, for at least 8 weeks. The owner then decides adoption with the numbers in front of them. |
+| 6 | **Learning loop** | §5.8. | Lessons show their source calls and sample sizes. Calibration is shown. Live hit rates appear beside the historical chance % and replace it once samples allow. Code weight changes are adopted only with re-run proof; prompt and model changes only after a shadow run on new data. The change log lists every behaviour change. |
 | 7 | **Dashboard reshape and final cleanup** | Sidebar around the Shariah workflow (data → analysis → calls → journal → track record). Remove whatever is still unused. Drop retired tables after exporting anything non-empty. | No dead pages or endpoints. Retired tables dropped by migration. Docs updated (`SYSTEM_DESIGN.md`, README). |
 
 Why this order:
@@ -385,6 +405,7 @@ Why this order:
 | Risk | Handling |
 |---|---|
 | Judging the AI only on live calls means months pass before its record means much | The clock starts at stage 3. The baseline covers all 297 stocks, so its record fills quickly. HOLD/AVOID and screen signals are graded too. Code parts are tested on past prices from 2021 |
+| The chance % is read as a promise, or an all-stocks figure doesn't fit one stock | Labelled historical, shown with its sample size, and checked out of sample. Groups are split by liquidity and later by market mood. Weak groups show "not enough evidence". Stage 6 replaces it with the system's own live record |
 | The baseline leaves only about $0.80 a day for other AI work | Stage 4's design checks the cost of reading filings and news. The meter warns before any run that would go over the cap |
 | Small samples make the track record and lessons noisy | Sample-size gates counted in weeks, not calls. HOLD/AVOID and screen signals are graded too, for more data. Expect months before lessons qualify |
 | Code re-runs use today's KMI membership (survivorship bias) | Stage 2/3 looks for historical membership (recomposition notices). If none is found, code re-runs are labelled as using current membership |
@@ -410,6 +431,7 @@ These are settled in each stage's design or plan, not here:
 - table and column design;
 - the job runner's mechanics;
 - exact screen setups and trigger thresholds;
+- the chance-% group boundaries, minimum cases per group and the out-of-sample tolerance;
 - tool definitions for the investigator;
 - step and token caps;
 - prompt wording and versions;
