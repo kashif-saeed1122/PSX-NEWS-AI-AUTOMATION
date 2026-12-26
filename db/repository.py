@@ -11,30 +11,20 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import uuid
 from datetime import date as _date, datetime, timezone
-from typing import Any, Iterable
+from typing import Iterable
 
-from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 
 from db.session import SessionLocal
 from db.models import (
-    AlertDelivery,
     IndexSnapshot,
     NccplInsiderTransaction,
     NccplSignal,
     NewsArticle,
-    NewsBriefing,
-    NewsStory,
-    Pick,
-    PickOutcome,
-    PipelineRun,
-    Post,
     Stock,
     StockPrice,
-    TradingReport,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,16 +44,6 @@ def _pf(v) -> float | None:
 def _pi(v) -> int | None:
     f = _pf(v)
     return int(f) if f is not None else None
-
-
-def _parse_date(s: str) -> _date | None:
-    """Accept 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' — return date."""
-    if not s:
-        return None
-    try:
-        return datetime.strptime(s[:10], "%Y-%m-%d").date()
-    except (ValueError, TypeError):
-        return None
 
 
 def _hash(*parts: str) -> str:
@@ -359,203 +339,6 @@ def save_insider_transactions(insider: dict) -> int:
 # ═══════════════════════════════════════════════════════════════════
 #   C.  AI OUTPUTS  (called by news_agent / trading_agent / crew)
 # ═══════════════════════════════════════════════════════════════════
-
-
-def save_pipeline_run(mode: str, tokens_used: int = 0, status: str = "ok",
-                      error: str | None = None, usage: dict | None = None) -> uuid.UUID:
-    """Create a pipeline_runs row, return its UUID. `usage` = per-stage
-    billing meters + USD cost ({"stages": {...}, "totals": {...}})."""
-    run = PipelineRun(
-        id=uuid.uuid4(),
-        mode=mode[:16],
-        tokens_used=tokens_used or 0,
-        status=status[:16],
-        error=error,
-        usage=usage or {},
-        cost_usd=(usage or {}).get("totals", {}).get("cost_usd"),
-    )
-    with SessionLocal() as session:
-        session.add(run)
-        session.commit()
-        return run.id
-
-
-def save_news_briefing(run_id: uuid.UUID, briefing: dict) -> uuid.UUID:
-    """Persist a NewsBriefing dict (the legacy shape with top_stories/macro_factors/etc.).
-    Returns the new briefing UUID.
-    """
-    nb = NewsBriefing(
-        id=uuid.uuid4(),
-        pipeline_run_id=run_id,
-        briefing_date=_parse_date(briefing.get("briefing_date") or "") or _date.today(),
-        overall_sentiment=(briefing.get("overall_sentiment") or "NEUTRAL")[:16],
-        sentiment_reasoning=briefing.get("sentiment_reasoning") or "",
-        macro_factors=briefing.get("macro_factors") or {},
-        shariah_market_note=briefing.get("shariah_market_note") or "",
-        key_risks=briefing.get("key_risks") or [],
-        key_opportunities=briefing.get("key_opportunities") or [],
-    )
-    stories = []
-    for s in briefing.get("top_stories") or []:
-        stories.append(NewsStory(
-            briefing_id=nb.id,
-            headline=(s.get("headline") or "")[:500],
-            source=(s.get("source") or "")[:64],
-            impact=(s.get("impact") or "NEUTRAL")[:16],
-            impact_score=_pi(s.get("impact_score")),
-            reasoning_chain=s.get("reasoning_chain") or [],
-            what=s.get("what"),
-            why_it_matters=s.get("why_it_matters"),
-            second_order=s.get("second_order_effect") or s.get("second_order"),
-            shariah_lens=s.get("shariah_lens"),
-            trader_action=s.get("trader_action"),
-            sectors=s.get("sectors_affected") or s.get("sectors") or [],
-            companies=s.get("companies_mentioned") or s.get("companies") or [],
-        ))
-    with SessionLocal() as session:
-        session.add(nb)
-        for st in stories:
-            session.add(st)
-        session.commit()
-        return nb.id
-
-
-def save_trading_report_with_picks(run_id: uuid.UUID, report: dict) -> uuid.UUID:
-    """Persist the full TradingReport + every BUY / AVOID pick in both portfolios."""
-    overview = report.get("market_overview") or {}
-    tr = TradingReport(
-        id=uuid.uuid4(),
-        pipeline_run_id=run_id,
-        report_date=_parse_date(report.get("report_date") or "") or _date.today(),
-        session_bias=(overview.get("session_bias") or "")[:16],
-        kse100_level=(overview.get("kse100_level") or "")[:32],
-        kse100_change_pct=(overview.get("kse100_change_pct") or "")[:16],
-        kmi30_level=(overview.get("kmi30_level") or "")[:32],
-        market_breadth=(overview.get("market_breadth") or "")[:64],
-        summary=overview.get("summary") or "",
-        macro_watch=report.get("macro_watch") or "",
-        disclaimer=report.get("disclaimer") or "",
-    )
-    picks: list[Pick] = []
-
-    def _emit(portfolio: str, call_type: str, items: list[dict] | None):
-        for p in items or []:
-            sym = (p.get("symbol") or "").strip().upper()
-            if not sym:
-                continue
-            picks.append(Pick(
-                report_id=tr.id,
-                portfolio=portfolio,
-                call_type=call_type,
-                rank=_pi(p.get("rank")) or 0,
-                symbol=sym,
-                sector=(p.get("sector") or "")[:64],
-                shariah_compliant=bool(p.get("shariah_compliant", False)),
-                kmi_index=(p.get("kmi_index") or "")[:16],
-                current_price=(str(p.get("current_price") or ""))[:32],
-                entry_range=(p.get("entry_range") or "")[:64],
-                target_price=(str(p.get("target_price") or ""))[:32],
-                stop_loss=(str(p.get("stop_loss") or ""))[:32],
-                upside_pct=(p.get("upside_pct") or "")[:16],
-                holding_period=(p.get("holding_period") or "")[:32],
-                volume_today=(str(p.get("volume_today") or ""))[:32],
-                volume_signal=(p.get("volume_signal") or "")[:32],
-                confidence=(p.get("confidence") or "")[:16],
-                news_catalyst=p.get("news_catalyst"),
-                price_volume_reason=p.get("price_volume_reason"),
-                second_order_play=p.get("second_order_play"),
-                reasoning_chain=p.get("reasoning_chain") or [],
-                risk=p.get("risk"),
-                reason=p.get("reason"),
-                risk_if_held=p.get("risk_if_held"),
-            ))
-
-    conv = report.get("conventional_portfolio") or {}
-    shar = report.get("shariah_portfolio") or {}
-    _emit("conventional", "BUY",   conv.get("buy_picks"))
-    _emit("conventional", "AVOID", conv.get("avoid_picks"))
-    _emit("shariah",      "BUY",   shar.get("buy_picks"))
-    _emit("shariah",      "AVOID", shar.get("avoid_picks"))
-
-    with SessionLocal() as session:
-        session.add(tr)
-        # Flush the parent report so its row exists before the picks insert —
-        # picks reference report_id as a raw value (no ORM relationship), so
-        # without this SQLAlchemy may insert picks first → picks_report_id_fkey.
-        session.flush()
-        for pk in picks:
-            session.add(pk)
-        session.commit()
-        return tr.id
-
-
-def update_pick_outcomes(psx_data: dict) -> int:
-    """For every pick that doesn't yet have an outcome row, record actual change%
-    from today's PSX data. Returns rows touched.
-
-    Called once per day after the next session closes.
-    """
-    price_map = {
-        (s.get("SYMBOL") or "").upper(): _pf(s.get("CHANGE (%)"))
-        for s in psx_data.get("all_stocks", [])
-    }
-    today = _date.today()
-    touched = 0
-
-    with SessionLocal() as session:
-        # Find picks lacking an outcome row.
-        stmt = (
-            select(Pick.id, Pick.symbol, Pick.call_type, Pick.report_id)
-            .outerjoin(PickOutcome, PickOutcome.pick_id == Pick.id)
-            .where(PickOutcome.pick_id.is_(None))
-        )
-        outcomes: list[PickOutcome] = []
-        for pick_id, sym, call_type, _report_id in session.execute(stmt).all():
-            chg = price_map.get((sym or "").upper())
-            if chg is None:
-                continue
-            if call_type == "BUY":
-                result = "CORRECT" if chg >= 1.5 else ("WRONG" if chg < -1.5 else "NEUTRAL")
-            else:  # AVOID
-                result = "CORRECT" if chg <= -1.5 else ("WRONG" if chg > 1.5 else "NEUTRAL")
-            outcomes.append(PickOutcome(
-                pick_id=pick_id,
-                evaluated_on=today,
-                actual_change_pct=chg,
-                result=result,
-                hit_target=False,
-                hit_stop_loss=False,
-            ))
-            touched += 1
-        for o in outcomes:
-            session.add(o)
-        session.commit()
-    return touched
-
-
-def save_posts(posts: dict, report_id: uuid.UUID | None = None) -> int:
-    """Persist generated distribution posts. `posts` maps channel -> content.
-
-    One row per channel per generation; the read layer surfaces the latest per
-    channel. Replaces the posts/*.txt files.
-    """
-    rows = []
-    for channel, content in (posts or {}).items():
-        if not content:
-            continue
-        rows.append(Post(
-            id=uuid.uuid4(),
-            report_id=report_id,
-            channel=channel[:24],
-            content=content,
-        ))
-    if not rows:
-        return 0
-    with SessionLocal() as session:
-        for r in rows:
-            session.add(r)
-        session.commit()
-    return len(rows)
 
 
 # ─── Convenience wrapper used by callers ──────────────────────────

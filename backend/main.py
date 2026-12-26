@@ -296,7 +296,7 @@ def get_psx(_: str = Depends(auth)):
     data = reads.psx_portal_dict()
     if not data.get("all_stocks"):
         raise HTTPException(404, "No PSX data in the database yet — click “Fetch Live PSX” "
-                                 "(or Run Pipeline → Data) to load today's official PSX market summary.")
+                                 "to load today's official PSX market summary.")
     return data
 
 @app.post("/data/psx/refresh")
@@ -388,7 +388,7 @@ def get_nccpl_insiders(_: str = Depends(auth)):
         or data["transactions"]
     )
     if not has_any:
-        raise HTTPException(404, "Insider data not found — run the pipeline or click Refresh")
+        raise HTTPException(404, "Insider data not found — click Refresh")
     return data
 
 
