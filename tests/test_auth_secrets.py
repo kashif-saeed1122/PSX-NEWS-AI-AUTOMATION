@@ -41,3 +41,9 @@ def test_no_builtin_default_secrets_remain():
     for rel in ("backend/auth.py", "start.ps1"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "psx-dashboard-secret-2025" not in text and "admin123" not in text, rel
+
+
+def test_token_carries_no_tier():
+    import uuid
+    claims = auth.decode_token(auth.make_token(uuid.uuid4(), "owner@example.com"))
+    assert claims["email"] == "owner@example.com" and "tier" not in claims

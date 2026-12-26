@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import text
 
-from backend.auth import current_user, require_admin, require_tier
+from backend.auth import current_user, require_admin
 from db.models import User
 from db.session import SessionLocal
 
@@ -174,8 +174,7 @@ class RunBody(BaseModel):
 
 
 @router.post("/runs")
-def create_and_start_run(body: RunBody, user: User = Depends(require_tier("pro"))):
-    from backend import llm
+def create_and_start_run(body: RunBody, user: User = Depends(current_user)):
     from agents import claude_client
     from agents.shariah import orchestrator
     is_admin = bool(getattr(user, "is_admin", False))
@@ -185,7 +184,6 @@ def create_and_start_run(body: RunBody, user: User = Depends(require_tier("pro")
         raise HTTPException(400, f"Unknown model {body.model}.")
     if body.mode not in ("live", "batch"):
         raise HTTPException(400, "mode must be live or batch.")
-    llm.enforce_and_count(user, "selected")   # one full-universe run = one 'selected' use (admins exempt)
     try:
         run_id = orchestrator.create_run(
             universe_version_id=body.universe_version_id, symbols=body.symbols, triggered_by=_who(user),
@@ -197,7 +195,7 @@ def create_and_start_run(body: RunBody, user: User = Depends(require_tier("pro")
 
 
 @router.post("/runs/{run_id}/resume")
-def resume(run_id: str, user: User = Depends(require_tier("pro"))):
+def resume(run_id: str, user: User = Depends(current_user)):
     from agents.shariah import orchestrator
     _uuid(run_id)
     with SessionLocal() as s:
@@ -254,7 +252,7 @@ def _run_row(r) -> dict:
 
 
 @router.get("/runs")
-def list_runs(limit: int = Query(30), _: User = Depends(require_tier("basic"))):
+def list_runs(limit: int = Query(30), _: User = Depends(current_user)):
     with SessionLocal() as s:
         rows = s.execute(text("SELECT * FROM analysis_runs ORDER BY started_at DESC LIMIT :n"),
                          {"n": max(1, min(limit, 200))}).mappings().all()
@@ -266,7 +264,7 @@ def _num(x):
 
 
 @router.get("/runs/{run_id}")
-def get_run(run_id: str, _: User = Depends(require_tier("basic"))):
+def get_run(run_id: str, _: User = Depends(current_user)):
     """Run header + per-task stage grid + verdict summaries + rankings."""
     _uuid(run_id)
     with SessionLocal() as s:
@@ -321,7 +319,7 @@ def get_run(run_id: str, _: User = Depends(require_tier("basic"))):
 
 
 @router.get("/runs/{run_id}/costs")
-def run_costs(run_id: str, _: User = Depends(require_tier("basic"))):
+def run_costs(run_id: str, _: User = Depends(current_user)):
     """Token + USD accounting for one run, decomposed: run totals per meter
     (uncached input / cache write / cache read / output), per stage
     (analyst / repair), per billing mode (batch / live), per model, per PSX
@@ -348,7 +346,7 @@ def run_costs(run_id: str, _: User = Depends(require_tier("basic"))):
 
 
 @router.get("/runs/{run_id}/top-picks")
-def run_top_picks(run_id: str, n: int = Query(10), _: User = Depends(require_tier("basic"))):
+def run_top_picks(run_id: str, n: int = Query(10), _: User = Depends(current_user)):
     """Best N BUY/ACCUMULATE calls with entry, stop loss, target and the chance
     of reaching the target before the stop (computed from each stock's own
     200-session history — not a model guess)."""
@@ -372,7 +370,7 @@ def run_top_picks(run_id: str, n: int = Query(10), _: User = Depends(require_tie
 
 
 @router.get("/verdicts/{verdict_id}")
-def get_verdict(verdict_id: str, user: User = Depends(require_tier("basic"))):
+def get_verdict(verdict_id: str, user: User = Depends(current_user)):
     """Full drill-down: verdict, evidence items, validation, LLM calls."""
     _uuid(verdict_id)
     is_admin = bool(getattr(user, "is_admin", False))
@@ -408,7 +406,7 @@ def get_verdict(verdict_id: str, user: User = Depends(require_tier("basic"))):
 
 
 @router.get("/compare")
-def compare_runs(a: str = Query(...), b: str = Query(...), _: User = Depends(require_tier("basic"))):
+def compare_runs(a: str = Query(...), b: str = Query(...), _: User = Depends(current_user)):
     """Signal / confidence / rank changes per symbol between two runs."""
     _uuid(a), _uuid(b)
     q = text("SELECT v.symbol, v.sector, v.signal, v.confidence, v.validation->>'status' AS vstatus, rr.rank "
