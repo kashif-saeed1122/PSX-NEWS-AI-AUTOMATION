@@ -9,6 +9,8 @@ REMOVED = {
                "/data/reports/history", "/runs/selected", "/runs/selected/{run_id}",
                "/runs/selected/{run_id}/publish", "/stocks/{symbol}/config",
                "/stocks/{symbol}/news-options"],
+    "screener_deepdive": ["/best-picks", "/admin/users/{user_id}/best-picks", "/stocks/analyze",
+                          "/stocks/analyze/batch", "/stocks/{symbol}/news"],
 }
 KEPT = ["/auth/login", "/auth/signup", "/auth/me", "/admin/users", "/admin/users/{user_id}/admin",
         "/favorites", "/favorites/{symbol}", "/data/status", "/data/news", "/data/news/refresh",
