@@ -1,19 +1,14 @@
-"""Password hashing + JWT + auth/tier dependencies.
+"""Password hashing + JWT + login dependencies.
 
-Replaces the hardcoded `admin/admin123` flow with proper DB-backed users.
-The env admin still works as a fallback (auto-created on first server boot
-as a PRO user) so existing tooling doesn't break.
-
-Tier rules:
-    FREE   — anyone signed up
-    BASIC  — paid (Rs 1,500/mo) — sees full picks + entry/target/SL
-    PRO    — paid (Rs 4,000/mo) — adds reasoning chains, comprehensive report,
-             future real-time alerts + position-size calc
+DB-backed users. The env admin (ADMIN_USERNAME / ADMIN_PASSWORD, both from
+.env, no built-in defaults for the password or the JWT secret) is
+auto-created on first server boot so existing tooling doesn't break.
 """
 from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -27,86 +22,25 @@ from db.models import User
 
 # ─── Config ───────────────────────────────────────────────────────
 
-# Accept both names: render.yaml / worker/index.js provision JWT_SECRET
-SECRET_KEY    = os.getenv("JWT_SECRET_KEY") or os.getenv("JWT_SECRET") or "psx-dashboard-secret-2025"
+def _required_env(*names: str, environ: Optional[Mapping[str, str]] = None) -> str:
+    """First non-blank value among `names`; refuse to start without one.
+    There are deliberately no built-in fallbacks for secrets."""
+    env = os.environ if environ is None else environ
+    for name in names:
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    raise RuntimeError(f"Missing required setting: set {names[0]} in .env (blank values count as missing).")
+
+
+# The JWT secret may be set as JWT_SECRET_KEY or JWT_SECRET; both names are accepted.
+SECRET_KEY    = _required_env("JWT_SECRET_KEY", "JWT_SECRET")
 ALGORITHM     = "HS256"
 TOKEN_HOURS   = 8
 ADMIN_USER    = os.getenv("ADMIN_USERNAME", "admin")
-ADMIN_PASS    = os.getenv("ADMIN_PASSWORD", "admin123")
+ADMIN_PASS    = _required_env("ADMIN_PASSWORD")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
-
-
-# ─── Tiers ────────────────────────────────────────────────────────
-
-TIER_RANK = {"free": 0, "basic": 1, "pro": 2}
-
-TIERS = [
-    {
-        "id": "free",
-        "name": "Free",
-        "price_pkr": 0,
-        "tagline": "See the headlines. Skip the picks.",
-        "features": [
-            "Today's session bias (BULLISH / BEARISH / NEUTRAL)",
-            "KSE-100 and KMI-30 index headline",
-            "Top 5 news headlines (no full briefing)",
-            "Sector momentum overview (advancing vs declining counts)",
-            "Live ticker tape across all watchlist stocks",
-        ],
-        "not_included": [
-            "Stock picks · entry zones · stop-loss",
-            "AI Trader Brief / Screener",
-            "NCCPL insider + foreign flow signals",
-        ],
-    },
-    {
-        "id": "basic",
-        "name": "Basic",
-        "price_pkr": 1500,
-        "tagline": "The daily trader brief — your AI crew's verdict.",
-        "features": [
-            "All 10 BUY + 10 AVOID picks (Conventional + Shariah portfolios)",
-            "Entry range · target · stop-loss · confidence per pick",
-            "Why each pick: news catalyst + price-volume reasoning",
-            "Full deduplicated news briefing (5-step reasoning per story)",
-            "NCCPL insider trades + foreign investor flows",
-            "Sector rotation calls (buy / avoid sectors)",
-            "Past accuracy track record + win-rate by sector",
-            "Facebook + Free WhatsApp content for resharing",
-        ],
-        "not_included": [
-            "Step-by-step reasoning chain (Trend → Momentum → Structure → Catalyst → Risk → Timing)",
-            "GPT-4o powered AI Trader Brief on any stock you choose",
-            "Comprehensive long-form report",
-            "Trigger fresh analysis runs",
-        ],
-    },
-    {
-        "id": "pro",
-        "name": "Pro",
-        "price_pkr": 4000,
-        "tagline": "The full 4-agent trading desk — you see the work.",
-        "features": [
-            "Everything in Basic",
-            "── BEHIND THE SCENES ──",
-            "News Analyst (GPT-4.1-mini) — 5-step reasoning per story",
-            "Sector + Technical Scout — pre-filters 480 stocks → top 30 with signals",
-            "Stock Picker (GPT-4o, strict JSON) — 6-step trader chain on every BUY",
-            "Content Writer — 4-tier output across FB / WA / Paid / Comprehensive",
-            "── WHAT YOU SEE ──",
-            "Full 6-step reasoning chain on every pick (Trend → Momentum → Structure → Catalyst → Risk → Timing)",
-            "On-demand GPT-4o trader analysis on ANY PSX symbol (10-step framework)",
-            "Multi-stock screener — batch analyse up to 15 symbols at once",
-            "Comprehensive long-form report (full per-story reasoning + portfolios)",
-            "Trigger fresh pipeline runs from the dashboard",
-            "── COMING SOON ──",
-            "Real-time entry-zone alerts when picks hit their buy ranges",
-            "Position-size calculator (capital × stop-loss → share count)",
-            "Backtest mode — replay 90 days of picks vs actuals",
-        ],
-    },
-]
 
 
 # ─── Password helpers ─────────────────────────────────────────────
@@ -126,12 +60,11 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 # ─── JWT ──────────────────────────────────────────────────────────
 
-def make_token(user_id: uuid.UUID, email: str, tier: str) -> str:
+def make_token(user_id: uuid.UUID, email: str) -> str:
     exp = datetime.now(timezone.utc) + timedelta(hours=TOKEN_HOURS)
     payload = {
         "sub":   str(user_id),
         "email": email,
-        "tier":  tier,
         "exp":   exp,
     }
     return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
@@ -168,11 +101,20 @@ def get_user_by_id(session, user_id: str | uuid.UUID) -> Optional[User]:
     return session.query(User).filter(User.id == uid).first()
 
 
+def _sync_admin_password(row, plain: str) -> bool:
+    """Make the stored hash match `plain` (ADMIN_PASSWORD from .env).
+    Returns True if it had to change, so .env stays the source of truth."""
+    if verify_password(plain, row.password_hash or ""):
+        return False
+    row.password_hash = hash_password(plain)
+    return True
+
+
 def ensure_admin_user() -> User:
-    """Idempotent — creates the env-admin as a PRO + admin user on first boot.
+    """Idempotent — creates the env-admin as an admin user on first boot.
     Lets existing tooling (CLI scripts, tests) keep using ADMIN_USERNAME/PASSWORD.
-    If the admin row already exists (e.g. seeded before is_admin existed), it is
-    upgraded to is_admin=True so the bootstrap account is always a real admin.
+    If the admin row already exists, it is upgraded to is_admin=True and its
+    password is re-synced to ADMIN_PASSWORD, so changing .env rotates it.
     """
     with SessionLocal() as session:
         existing = (
@@ -181,8 +123,11 @@ def ensure_admin_user() -> User:
             .first()
         )
         if existing:
+            changed = _sync_admin_password(existing, ADMIN_PASS)
             if not existing.is_admin:
                 existing.is_admin = True
+                changed = True
+            if changed:
                 session.commit()
                 session.refresh(existing)
             return existing
@@ -190,7 +135,6 @@ def ensure_admin_user() -> User:
             id=uuid.uuid4(),
             email=ADMIN_USER.lower(),
             name=ADMIN_USER,
-            tier="pro",
             is_admin=True,
             password_hash=hash_password(ADMIN_PASS),
         )
@@ -219,48 +163,14 @@ def current_user(token: str = Depends(oauth2_scheme)) -> User:
     return user
 
 
-def require_tier(min_tier: str):
-    """Dependency factory — gate an endpoint to a minimum tier.
-
-    Usage:
-        @app.get("/paid-thing")
-        def thing(user: User = Depends(require_tier("basic"))):
-            ...
-    """
-    min_rank = TIER_RANK.get(min_tier.lower(), 99)
-
-    def dep(user: User = Depends(current_user)) -> User:
-        if TIER_RANK.get((user.tier or "free").lower(), 0) < min_rank:
-            raise HTTPException(
-                status.HTTP_402_PAYMENT_REQUIRED,
-                f"This feature requires the {min_tier.upper()} tier. Upgrade to access.",
-            )
-        return user
-
-    return dep
-
-
 def require_admin(user: User = Depends(current_user)) -> User:
     """Dependency — gate an endpoint to platform admins only.
 
-    Distinct from tier: a paying PRO user is NOT an admin. Used for payment
-    confirmation and user management so trial/PRO users can't grant access.
+    Used for user management.
     """
     if not getattr(user, "is_admin", False):
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Admin access required.",
-        )
-    return user
-
-
-def require_best_picks(user: User = Depends(current_user)) -> User:
-    """Dependency — gate the 'best stocks to invest' screener. Admins always
-    have access; an admin can also grant specific users via
-    users.can_view_best_picks."""
-    if not (getattr(user, "is_admin", False) or getattr(user, "can_view_best_picks", False)):
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN,
-            "Best-picks access required — ask an admin to enable it for your account.",
         )
     return user

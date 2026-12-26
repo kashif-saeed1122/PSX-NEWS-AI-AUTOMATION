@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrainCircuit, Hourglass, Loader2, Play, RefreshCw, RotateCcw } from 'lucide-react'
 import { api, isAdmin } from '../../api'
-import { tierAtLeast } from '../PaywallStub'
 import VerdictDrawer from './VerdictDrawer'
 import CostPanel from './CostPanel'
 import TopPicks from './TopPicks'
@@ -118,7 +117,6 @@ function RankTable({ rows, verdicts, onOpen, showSector = true }) {
 
 export default function AnalysisTab({ runId, onRunChange }) {
   const admin = isAdmin()
-  const canRun = admin || tierAtLeast('pro')
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
@@ -176,7 +174,7 @@ export default function AnalysisTab({ runId, onRunChange }) {
     <div className="space-y-5">
       <ErrorNote error={error} />
 
-      {canRun && (
+      {admin && (   /* paid runs are admin-only */
         <div className="panel p-4 flex flex-wrap items-end gap-3">
           <div>
             <div className="eyebrow-accent">New analysis run</div>

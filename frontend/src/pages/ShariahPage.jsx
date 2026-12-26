@@ -1,7 +1,5 @@
 import { useState } from 'react'
 import { ShieldCheck, Layers, Database, BrainCircuit, History } from 'lucide-react'
-import { isAdmin } from '../api'
-import PaywallStub, { tierAtLeast } from '../components/PaywallStub'
 import UniverseTab from '../components/shariah/UniverseTab'
 import DataTab from '../components/shariah/DataTab'
 import AnalysisTab from '../components/shariah/AnalysisTab'
@@ -17,7 +15,6 @@ const TABS = [
 export default function ShariahPage() {
   const [tab, setTab] = useState('universe')
   const [runId, setRunId] = useState(null)
-  const canSeeVerdicts = isAdmin() || tierAtLeast('basic')
 
   return (
     <div className="space-y-5">
@@ -46,12 +43,8 @@ export default function ShariahPage() {
 
       {tab === 'universe' && <UniverseTab />}
       {tab === 'data' && <DataTab />}
-      {(tab === 'analysis' || tab === 'runs') && !canSeeVerdicts && (
-        <PaywallStub required="basic" pageLabel="Shariah KSE-100 analysis"
-          reason="Every Shariah-compliant KSE-100 stock gets an evidence-grounded verdict — entry, target, stop-loss and the cited data behind each claim — ranked overall and within its PSX sector." />
-      )}
-      {tab === 'analysis' && canSeeVerdicts && <AnalysisTab runId={runId} onRunChange={setRunId} />}
-      {tab === 'runs' && canSeeVerdicts && <RunsTab onOpenRun={id => { setRunId(id); setTab('analysis') }} />}
+      {tab === 'analysis' && <AnalysisTab runId={runId} onRunChange={setRunId} />}
+      {tab === 'runs' && <RunsTab onOpenRun={id => { setRunId(id); setTab('analysis') }} />}
     </div>
   )
 }

@@ -18,5 +18,4 @@ Write-Host ""
 Write-Host "Dashboard ready at: http://localhost:5173" -ForegroundColor Green
 Write-Host "API running at:     http://localhost:8000" -ForegroundColor Green
 Write-Host ""
-Write-Host "Default login: admin / admin123" -ForegroundColor Cyan
-Write-Host "(or set ADMIN_USERNAME / ADMIN_PASSWORD in .env)" -ForegroundColor Gray
+Write-Host "Log in with ADMIN_USERNAME / ADMIN_PASSWORD from .env" -ForegroundColor Cyan

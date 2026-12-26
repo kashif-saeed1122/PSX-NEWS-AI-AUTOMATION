@@ -15,13 +15,11 @@ from sqlalchemy import func, select, text
 
 from db.session import SessionLocal
 from db.models import (
-    IndexSnapshot,
     NccplInsiderTransaction,
     NccplSignal,
     NewsArticle,
     Pick,
     PickOutcome,
-    Post,
     Stock,
     StockPrice,
     TradingReport,
@@ -289,127 +287,6 @@ def news_by_source_dict(limit_per_source: int = 60) -> dict:
     return out
 
 
-def recent_news_flat(days: int = 2) -> list[dict]:
-    """Flat newest-first article list for the analysis engine.
-
-    Returns {title, source, date, link}. Includes undated rows (can't filter).
-    """
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    with SessionLocal() as session:
-        rows = (
-            session.query(NewsArticle)
-            .filter((NewsArticle.published_at.is_(None)) | (NewsArticle.published_at >= cutoff))
-            .order_by(NewsArticle.published_at.desc().nullslast(), NewsArticle.ingested_at.desc())
-            .limit(400)
-            .all()
-        )
-    seen, out = set(), []
-    for a in rows:
-        t = (a.title or "").strip()
-        if not t or t in seen:
-            continue
-        seen.add(t)
-        out.append({
-            "title":   t,
-            "source":  a.source,
-            "summary": a.summary or "",
-            "date":    a.published_at.isoformat() if a.published_at else "",
-            "link":    a.url or "",
-        })
-    return out
-
-
-def _news_row_out(a) -> dict:
-    """Article shape (with id) for the per-stock news picker / id resolution."""
-    return {
-        "id":           a.id,
-        "source":       a.source,
-        "title":        a.title,
-        "summary":      a.summary or "",
-        "published_at": a.published_at.isoformat() if a.published_at else "",
-        "url":          a.url or "",
-    }
-
-
-def news_for_symbol(symbol: str, company: str = "", days: int = 7, limit: int = 40) -> list[dict]:
-    """Already-fetched articles relevant to a stock, for the per-stock news
-    picker. Matches on the companies[] tag, the ticker, or the company name in
-    the title/summary. Returns rows WITH their id so a selected-run can store
-    exactly which articles the user chose."""
-    sym = (symbol or "").upper().strip()
-    co  = (company or "").lower().split("(")[0].strip()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    with SessionLocal() as session:
-        rows = (
-            session.query(NewsArticle)
-            .filter((NewsArticle.published_at.is_(None)) | (NewsArticle.published_at >= cutoff))
-            .order_by(NewsArticle.published_at.desc().nullslast(), NewsArticle.ingested_at.desc())
-            .limit(400)
-            .all()
-        )
-    out = []
-    for a in rows:
-        companies = [(c or "").upper() for c in (a.companies or [])]
-        hay = f"{a.title or ''} {a.summary or ''}".lower()
-        if (sym in companies
-                or sym.lower() in hay
-                or (co and len(co) >= 3 and co in hay)):
-            out.append(_news_row_out(a))
-        if len(out) >= limit:
-            break
-    return out
-
-
-def articles_by_ids(ids: list[int]) -> list[dict]:
-    """Resolve a list of news_article ids to article dicts (for a run snapshot)."""
-    ids = [int(i) for i in (ids or []) if str(i).strip().isdigit()]
-    if not ids:
-        return []
-    with SessionLocal() as session:
-        rows = session.query(NewsArticle).filter(NewsArticle.id.in_(ids)).all()
-    return [_news_row_out(a) for a in rows]
-
-
-def latest_story_impacts(days: int = 7) -> dict:
-    """Net news-sentiment from the latest briefing's analysed stories, keyed by
-    company ticker and by sector. POSITIVE adds the story's impact magnitude,
-    NEGATIVE subtracts it. Used by the best-stocks screener's news factor.
-
-    Returns {"by_company": {SYM: score}, "by_sector": {sector_lower: score},
-             "overall": "BULLISH|BEARISH|..."}.
-    """
-    from db.models import NewsBriefing, NewsStory
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).date()
-    with SessionLocal() as session:
-        nb = (
-            session.query(NewsBriefing)
-            .order_by(NewsBriefing.briefing_date.desc())
-            .first()
-        )
-        if not nb:
-            return {"by_company": {}, "by_sector": {}, "overall": ""}
-        stale = bool(nb.briefing_date and nb.briefing_date < cutoff)
-        stories = session.query(NewsStory).filter(NewsStory.briefing_id == nb.id).all()
-        overall = nb.overall_sentiment or ""
-    by_company: dict = {}
-    by_sector: dict = {}
-    for s in stories:
-        mag = abs(int(s.impact_score or 0)) or 1
-        sign = 1 if s.impact == "POSITIVE" else (-1 if s.impact == "NEGATIVE" else 0)
-        val = sign * mag
-        if not val:
-            continue
-        for c in (s.companies or []):
-            k = (c or "").upper().strip()
-            if k:
-                by_company[k] = by_company.get(k, 0) + val
-        for sec in (s.sectors or []):
-            k = (sec or "").lower().strip()
-            if k:
-                by_sector[k] = by_sector.get(k, 0) + val
-    return {"by_company": by_company, "by_sector": by_sector, "overall": overall, "stale": stale}
-
-
 # ─── NCCPL (replaces 06/07 nccpl json files) ─────────────────────
 
 def _nccpl_rows(session, source: str):
@@ -473,22 +350,6 @@ def nccpl_insider_dict(days_back: int = 7) -> dict:
     }
 
 
-def nccpl_fipi_dict() -> dict:
-    with SessionLocal() as session:
-        rows = _nccpl_rows(session, "fipi")
-    fb, fs = [], []
-    for r in rows:
-        item = {"symbol": r.symbol, "signal_strength": r.strength, "summary": r.summary}
-        (fb if r.direction == "BUY" else fs).append(item)
-    return {
-        "source":          "NCCPL FIPI (Postgres)",
-        "total_found":     len(rows),
-        "foreign_buying":  fb,
-        "foreign_selling": fs,
-        "fetched_at":      rows[0].filed_at.isoformat() if rows else "",
-    }
-
-
 def nccpl_lines_for_symbol(symbol: str) -> list[str]:
     sym = symbol.upper()
     with SessionLocal() as session:
@@ -508,148 +369,7 @@ def nccpl_lines_for_symbol(symbol: str) -> list[str]:
     return lines or ["No NCCPL insider or FIPI activity recorded for this stock."]
 
 
-# ─── trading reports + picks (replaces reports/*.json) ───────────
-
-def _picks_to_portfolios(picks: list[Pick]) -> dict:
-    """Group Pick rows back into the conventional/shariah buy/avoid structure."""
-    out = {
-        "conventional_portfolio": {"buy_picks": [], "avoid_picks": []},
-        "shariah_portfolio":      {"buy_picks": [], "avoid_picks": []},
-    }
-    for p in sorted(picks, key=lambda x: (x.portfolio, x.call_type, x.rank or 0)):
-        port = f"{p.portfolio}_portfolio"
-        if port not in out:
-            continue
-        d = {
-            "rank":              p.rank,
-            "symbol":            p.symbol,
-            "sector":            p.sector,
-            "shariah_compliant": p.shariah_compliant,
-            "kmi_index":         p.kmi_index or "",
-            "current_price":     p.current_price or "",
-            "confidence":        p.confidence or "",
-        }
-        if p.call_type == "BUY":
-            d.update({
-                "entry_range":         p.entry_range or "",
-                "target_price":        p.target_price or "",
-                "stop_loss":           p.stop_loss or "",
-                "upside_pct":          p.upside_pct or "",
-                "holding_period":      p.holding_period or "",
-                "volume_signal":       p.volume_signal or "",
-                "news_catalyst":       p.news_catalyst or "",
-                "price_volume_reason": p.price_volume_reason or "",
-                "reasoning":           p.news_catalyst or p.price_volume_reason or "",
-                "risk":                p.risk or "",
-            })
-            out[port]["buy_picks"].append(d)
-        else:
-            d.update({
-                "reason":       p.reason or "",
-                "reasoning":    p.reason or "",
-                "risk_if_held": p.risk_if_held or "",
-            })
-            out[port]["avoid_picks"].append(d)
-    return out
-
-
-def _report_to_dict(session, tr: TradingReport) -> dict:
-    picks = session.query(Pick).filter(Pick.report_id == tr.id).all()
-    portfolios = _picks_to_portfolios(picks)
-    return {
-        "report_date": tr.report_date.isoformat() if tr.report_date else "",
-        "market_overview": {
-            "session_bias":      tr.session_bias or "",
-            "kse100_level":      tr.kse100_level or "",
-            "kse100_change_pct": tr.kse100_change_pct or "",
-            "kmi30_level":       tr.kmi30_level or "",
-            "market_breadth":    tr.market_breadth or "",
-            "summary":           tr.summary or "",
-        },
-        "conventional_portfolio": portfolios["conventional_portfolio"],
-        "shariah_portfolio":      portfolios["shariah_portfolio"],
-        "macro_watch":            tr.macro_watch or "",
-        "disclaimer":             tr.disclaimer or "",
-    }
-
-
-def latest_report_payload() -> Optional[dict]:
-    """The {news_briefing, trading_report} payload the Report page expects."""
-    with SessionLocal() as session:
-        tr = (
-            session.query(TradingReport)
-            .order_by(TradingReport.report_date.desc())
-            .first()
-        )
-        if not tr:
-            return None
-        report = _report_to_dict(session, tr)
-        briefing = _briefing_for_run(session, tr.pipeline_run_id)
-    return {"news_briefing": briefing, "trading_report": report}
-
-
-def _briefing_for_run(session, run_id) -> dict:
-    from db.models import NewsBriefing, NewsStory
-    nb = (
-        session.query(NewsBriefing)
-        .filter(NewsBriefing.pipeline_run_id == run_id)
-        .order_by(NewsBriefing.briefing_date.desc())
-        .first()
-    )
-    if not nb:
-        return {}
-    stories = session.query(NewsStory).filter(NewsStory.briefing_id == nb.id).all()
-    return {
-        "briefing_date":     nb.briefing_date.isoformat() if nb.briefing_date else "",
-        "overall_sentiment": nb.overall_sentiment,
-        "sentiment_reasoning": nb.sentiment_reasoning or "",
-        "macro_factors":     nb.macro_factors or {},
-        "shariah_market_note": nb.shariah_market_note or "",
-        "key_risks":         nb.key_risks or [],
-        "key_opportunities": nb.key_opportunities or [],
-        "top_stories": [
-            {
-                "headline":      s.headline,
-                "source":        s.source,
-                "impact":        s.impact,
-                "impact_score":  s.impact_score,
-                "what":          s.what,
-                "why_it_matters": s.why_it_matters,
-                "second_order_effect": s.second_order,
-                "shariah_lens":  s.shariah_lens,
-                "trader_action": s.trader_action,
-                "sectors_affected": s.sectors or [],
-                "companies_mentioned": s.companies or [],
-            }
-            for s in stories
-        ],
-    }
-
-
-def reports_history(limit: int = 30) -> list[dict]:
-    with SessionLocal() as session:
-        reports = (
-            session.query(TradingReport)
-            .order_by(TradingReport.report_date.desc())
-            .limit(limit)
-            .all()
-        )
-        out = []
-        for tr in reports:
-            buy_count = (
-                session.query(func.count(Pick.id))
-                .filter(Pick.report_id == tr.id, Pick.call_type == "BUY")
-                .scalar()
-            )
-            out.append({
-                "id":        str(tr.id),
-                "date":      tr.report_date.isoformat() if tr.report_date else "",
-                "bias":      tr.session_bias,
-                "kse100":    tr.kse100_level,
-                "buy_count": buy_count or 0,
-            })
-    return out
-
+# ─── past calls (picks + pick_outcomes) ──────────────────────────
 
 def stock_call_history_text(symbol: str) -> str:
     """Past BUY/AVOID calls + outcomes for a symbol, from picks + pick_outcomes."""
@@ -673,72 +393,6 @@ def stock_call_history_text(symbol: str) -> str:
         actual = f"{outcome.actual_change_pct}%" if outcome and outcome.actual_change_pct is not None else "?"
         lines.append(f"  {d} | {pick.call_type:5s} | conf:{(pick.confidence or '?'):6s} | actual:{actual:>8s} | {result}")
     return "\n".join(lines)
-
-
-# ─── posts (replaces posts/*.txt) ────────────────────────────────
-
-def latest_posts_dict() -> dict:
-    """Latest post per channel, in the shape the Distribution page expects."""
-    channels = ["facebook", "free_whatsapp", "paid_whatsapp", "comprehensive"]
-    out: dict = {"facebook": None, "free_whatsapp": None, "paid_whatsapp": None, "comprehensive": None}
-    with SessionLocal() as session:
-        for ch in channels:
-            row = (
-                session.query(Post)
-                .filter(Post.channel == ch)
-                .order_by(Post.created_at.desc())
-                .first()
-            )
-            if row:
-                out[ch] = {
-                    "filename": f"{ch}_{row.created_at.strftime('%Y%m%d_%H%M')}",
-                    "content":  row.content,
-                }
-    return out
-
-
-# ─── price-history signals (replaces price_history.get_all_signals) ──
-
-def price_signals() -> dict:
-    """{symbol: signals_dict} computed from stock_prices history in the DB."""
-    from scrapers.price_history import compute_signals
-    with SessionLocal() as session:
-        rows = session.execute(text(
-            "SELECT symbol, ts, open, high, low, close, volume FROM ("
-            "  SELECT *, row_number() OVER (PARTITION BY symbol ORDER BY ts DESC) AS rn FROM stock_prices"
-            ") t WHERE rn <= 260 ORDER BY symbol, ts ASC"
-        )).mappings().all()
-    by_sym: dict[str, list] = {}
-    for r in rows:
-        by_sym.setdefault(r["symbol"], []).append({
-            "date":   r["ts"].strftime("%Y-%m-%d"),
-            "open":   float(r["open"]) if r["open"] is not None else 0.0,
-            "high":   float(r["high"]) if r["high"] is not None else 0.0,
-            "low":    float(r["low"]) if r["low"] is not None else 0.0,
-            "close":  float(r["close"]) if r["close"] is not None else 0.0,
-            "volume": int(r["volume"]) if r["volume"] is not None else 0,
-        })
-    return {sym: compute_signals(candles) for sym, candles in by_sym.items()}
-
-
-def price_signals_for(symbol: str) -> dict:
-    from scrapers.price_history import compute_signals
-    with SessionLocal() as session:
-        rows = session.execute(text(
-            "SELECT ts, open, high, low, close, volume FROM ("
-            "  SELECT ts, open, high, low, close, volume FROM stock_prices"
-            "  WHERE symbol = :s ORDER BY ts DESC LIMIT 260"
-            ") t ORDER BY ts ASC"
-        ), {"s": symbol.upper()}).mappings().all()
-    candles = [{
-        "date":   r["ts"].strftime("%Y-%m-%d"),
-        "open":   float(r["open"]) if r["open"] is not None else 0.0,
-        "high":   float(r["high"]) if r["high"] is not None else 0.0,
-        "low":    float(r["low"]) if r["low"] is not None else 0.0,
-        "close":  float(r["close"]) if r["close"] is not None else 0.0,
-        "volume": int(r["volume"]) if r["volume"] is not None else 0,
-    } for r in rows]
-    return compute_signals(candles) if candles else {}
 
 
 # ─── data freshness (replaces /data/status file mtimes) ──────────
@@ -781,43 +435,3 @@ def data_status() -> dict:
         "latest_report":   last_report.isoformat() if last_report else None,
         "counts":          {"stocks": n_stocks, "news": n_news, "nccpl": n_nccpl},
     }
-
-
-# ─── learning context (graded picks for the crew's self-calibration) ─
-
-def picks_with_outcomes(days: int = 30) -> list[dict]:
-    """Graded picks joined with their next-session outcomes, oldest first.
-
-    Feeds agents.skills.learning.build_learning_context — the DB replacement
-    for the old trading_history.json accuracy record.
-    """
-    cutoff = _date.today() - timedelta(days=days)
-    with SessionLocal() as session:
-        rows = (
-            session.query(
-                TradingReport.report_date,
-                Pick.portfolio,
-                Pick.call_type,
-                Pick.symbol,
-                Pick.sector,
-                Pick.confidence,
-                PickOutcome.result,
-            )
-            .join(Pick, Pick.report_id == TradingReport.id)
-            .join(PickOutcome, PickOutcome.pick_id == Pick.id)
-            .filter(TradingReport.report_date >= cutoff)
-            .order_by(TradingReport.report_date.asc())
-            .all()
-        )
-    return [
-        {
-            "report_date": r[0].isoformat() if r[0] else "",
-            "portfolio":   r[1],
-            "call":        r[2],
-            "symbol":      r[3],
-            "sector":      r[4] or "Unknown",
-            "confidence":  r[5] or "MEDIUM",
-            "result":      r[6],
-        }
-        for r in rows
-    ]

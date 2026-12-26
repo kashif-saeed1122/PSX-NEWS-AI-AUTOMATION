@@ -1,11 +1,9 @@
 import { useState, useEffect, useMemo } from 'react'
 import {
   Newspaper, RefreshCw, ExternalLink, Calendar, Loader2, AlertCircle,
-  CheckSquare, Square, Wand2, X, ChevronDown, ChevronUp, Info
+  ChevronDown, ChevronUp, Info
 } from 'lucide-react'
 import { api } from '../api'
-import PostsViewer from '../components/PostsViewer'
-import { WATCHLIST } from '../components/StockCharts'
 
 const SOURCES = [
   { key: 'google_news',     label: 'Google News',   color: 'text-info',   dot: 'bg-info' },
@@ -63,27 +61,16 @@ const WINDOW_STYLE = {
   ignore:    { label: 'OLD',       cls: 'bg-inset border-line opacity-50',   badge: 'bg-raised text-muted' },
 }
 
-function ArticleCard({ article, idx, analysisDate, selected, onToggle, showWindow }) {
+function ArticleCard({ article, idx, analysisDate, showWindow }) {
   const win    = showWindow ? getWindow(analysisDate, article.date) : 'secondary'
   const style  = WINDOW_STYLE[win]
   const isIgn  = win === 'ignore'
 
   return (
     <div
-      className={`rounded-lg border px-4 py-3 transition-all cursor-pointer shadow-[0_1px_2px_rgba(15,27,45,0.06)] ${style.cls} ${
-        selected ? 'ring-2 ring-accent' : 'hover:border-line-strong'
-      } ${isIgn ? 'pointer-events-none' : ''}`}
-      onClick={() => !isIgn && onToggle(article)}
+      className={`rounded-lg border px-4 py-3 transition-all shadow-[0_1px_2px_rgba(15,27,45,0.06)] hover:border-line-strong ${style.cls}`}
     >
       <div className="flex items-start gap-3">
-        {/* Checkbox */}
-        <div className="flex-shrink-0 mt-0.5">
-          {selected
-            ? <CheckSquare className="w-4 h-4 text-accent" />
-            : <Square className="w-4 h-4 text-muted" />
-          }
-        </div>
-
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap mb-1">
@@ -92,7 +79,6 @@ function ArticleCard({ article, idx, analysisDate, selected, onToggle, showWindo
             </div>
             {article.link && !isIgn && (
               <a href={article.link} target="_blank" rel="noopener noreferrer"
-                onClick={e => e.stopPropagation()}
                 className="flex-shrink-0 text-muted hover:text-accent transition-colors">
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
@@ -114,113 +100,15 @@ function ArticleCard({ article, idx, analysisDate, selected, onToggle, showWindo
   )
 }
 
-function CustomAnalysisPanel({ result, onClose }) {
-  const [tab, setTab] = useState('report')
-  if (!result) return null
-
-  const { news_briefing, trading_report, posts } = result
-  const ov = trading_report?.market_overview || {}
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-start justify-end p-4 overflow-auto">
-      <div className="w-full max-w-2xl bg-surface border border-line rounded-xl shadow-[0_8px_24px_rgba(15,27,45,0.12)]">
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-line">
-          <div>
-            <h2 className="font-bold text-primary">Custom Analysis Result</h2>
-            <p className="text-xs text-secondary mt-0.5">
-              {result.articles_used} articles ({result.primary_count} primary) · {result.report_file}
-            </p>
-          </div>
-          <button onClick={onClose} className="text-secondary hover:text-primary">
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Quick stats */}
-        <div className="grid grid-cols-3 gap-2 px-5 py-3 border-b border-line text-xs">
-          <div className="bg-inset rounded-lg px-3 py-2">
-            <p className="text-muted">News Sentiment</p>
-            <p className="font-bold text-primary mt-0.5">{news_briefing?.overall_sentiment || '—'}</p>
-          </div>
-          <div className="bg-inset rounded-lg px-3 py-2">
-            <p className="text-muted">Session Bias</p>
-            <p className="font-bold text-primary mt-0.5">{ov.session_bias || '—'}</p>
-          </div>
-          <div className="bg-inset rounded-lg px-3 py-2">
-            <p className="text-muted">KSE-100</p>
-            <p className="font-bold text-primary font-mono num mt-0.5">{ov.kse100_level || '—'}</p>
-          </div>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex gap-1 px-5 pt-3 border-b border-line">
-          {['report', 'facebook', 'free_wa', 'paid_wa', 'comprehensive'].map(t => (
-            <button key={t}
-              onClick={() => setTab(t)}
-              className={`px-3 py-2 text-xs font-medium border-b-2 -mb-px transition-all ${
-                tab === t ? 'text-accent border-accent' : 'text-secondary border-transparent hover:text-primary'
-              }`}>
-              {t === 'report' ? 'Report' : t === 'facebook' ? 'Facebook' :
-               t === 'free_wa' ? 'Free WA' : t === 'paid_wa' ? 'Paid WA' : 'Full Report'}
-            </button>
-          ))}
-        </div>
-
-        <div className="p-5 max-h-[65vh] overflow-y-auto">
-          {tab === 'report' && (
-            <div className="space-y-3 text-sm">
-              <p className="text-secondary">{ov.summary}</p>
-              {(trading_report?.conventional_portfolio?.buy_picks || []).slice(0, 5).map((p, i) => (
-                <div key={i} className="flex items-center gap-3 bg-inset rounded-lg px-3 py-2">
-                  <span className="font-mono font-bold text-up">{p.symbol}</span>
-                  <span className="text-secondary text-xs flex-1">{p.reasoning?.slice(0, 80)}…</span>
-                  <span className="text-xs text-secondary font-mono">→ Rs{p.target_price}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          {tab !== 'report' && posts && (
-            <PostsViewer singlePost={
-              tab === 'facebook'      ? posts.facebook :
-              tab === 'free_wa'       ? posts.free_whatsapp :
-              tab === 'paid_wa'       ? posts.paid_whatsapp :
-                                        posts.comprehensive
-            } />
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export default function NewsPage() {
   const [activeTab, setActiveTab]   = useState('google_news')
   const [data, setData]             = useState(null)
   const [loading, setLoading]       = useState(true)
   const [error, setError]           = useState('')
   const [analysisDate, setDate]     = useState(() => new Date().toISOString().split('T')[0])
-  const [selected, setSelected]     = useState([])         // array of article objects
   const [showIgnored, setShowIgnored] = useState(false)
-  const [analyzing, setAnalyzing]   = useState(false)
-  const [analyzeErr, setAnalyzeErr] = useState('')
-  const [result, setResult]         = useState(null)
-  const [stockSel, setStockSel]     = useState(() => new Set())   // symbols for deep-dive
-
-  function toggleSymbol(sym) {
-    setStockSel(prev => {
-      const n = new Set(prev)
-      n.has(sym) ? n.delete(sym) : n.add(sym)
-      return n
-    })
-  }
-
-  function openDeepDive() {
-    if (!stockSel.size) return
-    window.dispatchEvent(new CustomEvent('psx:goto', {
-      detail: { page: 'deepdive', symbols: [...stockSel], articles: selected },
-    }))
-  }
+  const [refreshing, setRefreshing] = useState(false)
+  const [failed, setFailed]         = useState([])         // [{name, error}] from the last refresh
 
   function load() {
     setLoading(true); setError('')
@@ -230,6 +118,20 @@ export default function NewsPage() {
       .finally(() => setLoading(false))
   }
   useEffect(() => { load() }, [])
+
+  // Fetch the feeds into the DB, then reload. One failing site doesn't stop the rest.
+  async function refresh() {
+    setRefreshing(true); setFailed([]); setError('')
+    try {
+      const res = await api.refreshNews()
+      setFailed((res.sources || []).filter(s => !s.ok))
+      load()
+    } catch (e) {
+      setError(`News refresh failed: ${e.message}`)
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   // All articles sorted newest first
   const allArticles = useMemo(() => {
@@ -261,45 +163,8 @@ export default function NewsPage() {
   const secondaryCount = tabArticles.filter(a => getWindow(analysisDate, a.date) === 'secondary').length
   const ignoredCount   = tabArticles.filter(a => getWindow(analysisDate, a.date) === 'ignore').length
 
-  function toggleArticle(article) {
-    setSelected(prev => {
-      const key = article.title + article.date
-      const exists = prev.some(a => a.title + a.date === key)
-      return exists ? prev.filter(a => a.title + a.date !== key) : [...prev, article]
-    })
-  }
-
-  function isSelected(article) {
-    const key = article.title + article.date
-    return selected.some(a => a.title + a.date === key)
-  }
-
-  function selectAllPrimary() {
-    const primaries = tabArticles.filter(a => getWindow(analysisDate, a.date) === 'primary')
-    setSelected(prev => {
-      const existingKeys = new Set(prev.map(a => a.title + a.date))
-      const toAdd = primaries.filter(a => !existingKeys.has(a.title + a.date))
-      return [...prev, ...toAdd]
-    })
-  }
-
-  async function runCustomAnalysis() {
-    if (selected.length === 0) return
-    setAnalyzing(true); setAnalyzeErr('')
-    try {
-      const res = await api.runCustomAnalysis(selected, analysisDate)
-      setResult(res)
-    } catch (e) {
-      setAnalyzeErr(e.message)
-    } finally {
-      setAnalyzing(false)
-    }
-  }
-
   return (
     <div>
-      {result && <CustomAnalysisPanel result={result} onClose={() => setResult(null)} />}
-
       {/* Header */}
       <div className="flex items-center justify-between mb-4">
         <div>
@@ -308,17 +173,27 @@ export default function NewsPage() {
             {allArticles.length} articles across all sources
           </p>
         </div>
-        <button className="btn-ghost" onClick={load} disabled={loading}>
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
+        <button className="btn-ghost" onClick={refresh} disabled={refreshing || loading}>
+          <RefreshCw className={`w-4 h-4 ${refreshing || loading ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Fetching news…' : 'Refresh'}
         </button>
       </div>
 
-      {/* Analysis date + selection controls */}
+      {failed.length > 0 && (
+        <div className="flex items-start gap-2 bg-down-tint border border-danger text-danger rounded-lg px-4 py-3 text-sm mb-4">
+          <AlertCircle className="w-4 h-4 mt-0.5 flex-shrink-0" />
+          <div>
+            Some sources failed to refresh; the others were saved.
+            {failed.map(f => <div key={f.name} className="text-xs mt-0.5"><b>{f.name}</b>: {f.error}</div>)}
+          </div>
+        </div>
+      )}
+
+      {/* View date (sets which articles count as recent) */}
       <div className="panel panel-info p-4 mb-4">
         <div className="flex flex-wrap items-center gap-4">
           <div>
-            <label className="block text-xs text-muted mb-1">Analysis Date</label>
+            <label className="block text-xs text-muted mb-1">View date</label>
             <input
               type="date"
               value={analysisDate}
@@ -331,95 +206,15 @@ export default function NewsPage() {
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-line-strong" /> {secondaryCount} Secondary</span>
             <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-line" /> {ignoredCount} Too old</span>
           </div>
-
-          <div className="ml-auto flex items-center gap-2">
-            {selected.length > 0 && (
-              <span className="text-xs text-accent font-medium">{selected.length} selected</span>
-            )}
-            <button className="btn-ghost text-xs" onClick={selectAllPrimary}>
-              Select all primary
-            </button>
-            {selected.length > 0 && (
-              <button className="btn-ghost text-xs text-danger" onClick={() => setSelected([])}>
-                Clear
-              </button>
-            )}
-          </div>
         </div>
-
-        {/* Stock picker → Deep Dive */}
-        <div className="mt-3 pt-3 border-t border-line">
-          <div className="flex items-center justify-between mb-2">
-            <label className="text-xs text-muted">
-              Pick stocks for a Deep Dive {stockSel.size > 0 && <span className="text-accent">· {stockSel.size}</span>}
-            </label>
-            <div className="flex items-center gap-3">
-              {stockSel.size > 0 && (
-                <button className="btn-ghost text-xs text-danger" onClick={() => setStockSel(new Set())}>
-                  Clear
-                </button>
-              )}
-              <button className="btn btn-primary text-sm" onClick={openDeepDive} disabled={!stockSel.size}>
-                Deep Dive → {stockSel.size || ''}
-              </button>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-            {WATCHLIST.map(sym => {
-              const on = stockSel.has(sym)
-              return (
-                <button
-                  key={sym}
-                  onClick={() => toggleSymbol(sym)}
-                  className={`font-mono text-xs uppercase tracking-wider pb-0.5 border-b-2 transition-colors ${
-                    on ? 'text-accent border-accent' : 'text-muted border-transparent hover:text-secondary'
-                  }`}
-                >
-                  {on ? '✓ ' : ''}{sym}
-                </button>
-              )
-            })}
-          </div>
-          {stockSel.size > 0 && selected.length > 0 && (
-            <p className="text-xs text-muted mt-2">
-              Your {selected.length} selected article{selected.length > 1 ? 's' : ''} will travel along to the Deep Dive page.
-            </p>
-          )}
-        </div>
-
-        {/* Custom analysis button + info */}
-        {selected.length > 0 && (
-          <div className="mt-3 pt-3 border-t border-line flex items-center gap-3 flex-wrap">
-            <button
-              className="btn btn-primary text-sm"
-              onClick={runCustomAnalysis}
-              disabled={analyzing}
-            >
-              {analyzing
-                ? <><Loader2 className="w-4 h-4 animate-spin" /> Analyzing…</>
-                : <><Wand2 className="w-4 h-4" /> Run Custom Analysis</>
-              }
-            </button>
-            <p className="text-xs text-secondary">
-              {selected.filter(a => getWindow(analysisDate, a.date) === 'primary').length} primary
-              + {selected.filter(a => getWindow(analysisDate, a.date) !== 'primary').length} secondary
-              articles will be sent to the AI
-            </p>
-            {analyzeErr && (
-              <span className="text-xs text-danger flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5" /> {analyzeErr}
-              </span>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Date-window info banner */}
       <div className="flex items-start gap-2 bg-info-tint border border-info rounded-lg px-3 py-2 mb-4 text-xs text-info">
         <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
         <span>
-          <strong>PRIMARY</strong> = articles from within 2 days of your analysis date — AI weights these 3× heavier.
-          <strong className="ml-1">SECONDARY</strong> = older context. <strong className="ml-1">OLD</strong> = excluded automatically.
+          <strong>PRIMARY</strong> = articles from within 2 days of the view date.
+          <strong className="ml-1">SECONDARY</strong> = older context. <strong className="ml-1">OLD</strong> = hidden unless you show them.
         </span>
       </div>
 
@@ -447,7 +242,7 @@ export default function NewsPage() {
       )}
       {error && !loading && (
         <div className="flex items-center gap-2 bg-down-tint border border-danger text-danger rounded-lg px-4 py-3 text-sm">
-          <AlertCircle className="w-4 h-4" /> {error} — run the pipeline first.
+          <AlertCircle className="w-4 h-4" /> {error} — click Refresh to fetch news.
         </div>
       )}
 
@@ -458,8 +253,6 @@ export default function NewsPage() {
               <ArticleCard
                 key={i} article={a} idx={i}
                 analysisDate={analysisDate}
-                selected={isSelected(a)}
-                onToggle={toggleArticle}
                 showWindow
               />
             ))}
@@ -479,7 +272,7 @@ export default function NewsPage() {
             <div className="text-center py-16">
               <Newspaper className="w-12 h-12 text-muted mx-auto mb-3" />
               <p className="text-secondary">No articles found.</p>
-              <p className="text-muted text-sm mt-1">Run the pipeline to fetch fresh news.</p>
+              <p className="text-muted text-sm mt-1">Click Refresh to fetch fresh news.</p>
             </div>
           )}
         </>

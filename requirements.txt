@@ -4,9 +4,8 @@ python-dotenv>=1.0.0
 # must support messages.parse(output_format=...), server-side refusal
 # fallbacks and anthropic.transform_schema (batch structured outputs).
 anthropic>=2.21.0
-# OpenAI stays selectable in the admin console and powers the NCCPL Vision OCR.
+# OpenAI powers the NCCPL insider-filing OCR until stage 4 moves it to Claude Sonnet.
 openai>=2.0.0
-pyyaml>=6.0
 requests>=2.31.0
 feedparser>=6.0.10
 beautifulsoup4>=4.12.0

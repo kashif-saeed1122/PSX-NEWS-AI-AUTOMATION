@@ -50,18 +50,11 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 STAGE_DEFAULTS: dict[str, dict[str, str]] = {
     # Trading judgement — strongest model.
     "shariah_analyst":  {"model": OPUS,   "effort": "high"},
-    "stock_picker":     {"model": OPUS,   "effort": "high"},
-    "deep_dive":        {"model": OPUS,   "effort": "high"},
-    # Reasoning / writing without the trading call — mid tier.
-    "news_analyst":     {"model": SONNET, "effort": "medium"},
-    "content_writer":   {"model": SONNET, "effort": "medium"},
-    "post_composer":    {"model": SONNET, "effort": "medium"},
+    # Reasoning / extraction without the trading call — mid tier.
     "nccpl_ocr":        {"model": SONNET, "effort": "medium"},
     "sector_narrative": {"model": SONNET, "effort": "medium"},
     # High-volume, simple — cheapest model.
-    "triage":           {"model": HAIKU,  "effort": "low"},
     "news_tagging":     {"model": HAIKU,  "effort": "low"},
-    "post_generator":   {"model": HAIKU,  "effort": "low"},
 }
 
 # USD per 1M tokens: (input, output, cache_read). Haiku prices are for prompts

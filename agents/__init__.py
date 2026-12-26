@@ -1,6 +1,3 @@
 """
-agents/ — CrewAI-based PSX trading research crew.
-
-Public entry point:
-    from agents.crew import run_psx_pipeline
+agents/ — the Claude client and the Shariah analysis engine (agents/shariah).
 """

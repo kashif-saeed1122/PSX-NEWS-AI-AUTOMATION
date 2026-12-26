@@ -1,14 +1,10 @@
 {
-  "name": "psx-dashboard-backend-worker",
+  "name": "psx-news-ai-automation",
   "private": true,
   "version": "1.0.0",
-  "description": "Cloudflare Worker + Container wrapper for the PSX FastAPI backend",
-  "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
-  },
+  "description": "Neon configuration tooling for the PSX Shariah trader",
   "dependencies": {
-    "@cloudflare/containers": "^0.3.6",
-    "wrangler": "^4.96.0"
+    "@neon/config": "^1.14.22",
+    "@neon/env": "^2.1.25"
   }
 }

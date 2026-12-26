@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import {
   BarChart2, RefreshCw, Search, TrendingUp, TrendingDown, Loader2,
-  AlertCircle, ArrowUpDown, CheckSquare, Square, Wand2, X, Zap
+  AlertCircle, ArrowUpDown, Zap
 } from 'lucide-react'
 import { api } from '../api'
 import { StarButton } from '../favorites'
@@ -28,116 +28,6 @@ const COLS = [
   { key: 'VOLUME',    label: 'Volume',   sort: a => vol(a.VOLUME) },
 ]
 
-const SIGNAL_META = {
-  STRONG_BUY:  { color: 'text-up',        bar: 'bg-up',    icon: '🚀' },
-  BUY:         { color: 'text-up',        bar: 'bg-up',    icon: '📈' },
-  HOLD:        { color: 'text-warn',      bar: 'bg-warn',  icon: '⏸️' },
-  SELL:        { color: 'text-down',      bar: 'bg-down',  icon: '📉' },
-  STRONG_SELL: { color: 'text-down',      bar: 'bg-down',  icon: '🔻' },
-}
-
-function BatchResultsPanel({ result, onClose }) {
-  if (!result) return null
-  const { results = [], errors = [], analyzed_at } = result
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/40 flex items-start justify-center p-4 overflow-auto">
-      <div className="w-full max-w-3xl bg-surface border border-line rounded-xl shadow-[0_8px_24px_rgba(15,27,45,0.12)] mt-8">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-line">
-          <div>
-            <h2 className="font-bold text-primary">Screener Results</h2>
-            <p className="text-xs text-secondary mt-0.5">
-              {results.length} stocks · ranked by confidence
-              {analyzed_at && ` · ${new Date(analyzed_at).toLocaleTimeString()}`}
-            </p>
-          </div>
-          <button onClick={onClose} className="text-secondary hover:text-primary"><X className="w-5 h-5" /></button>
-        </div>
-
-        <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
-          {/* Ranked table */}
-          <div className="overflow-x-auto rounded-lg border border-line">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-inset text-muted text-xs text-left">
-                  <th className="px-4 py-2.5">Symbol</th>
-                  <th className="px-4 py-2.5">Signal</th>
-                  <th className="px-4 py-2.5 text-right">Confidence</th>
-                  <th className="px-4 py-2.5 text-right">Entry Zone</th>
-                  <th className="px-4 py-2.5 text-right">T1</th>
-                  <th className="px-4 py-2.5 text-right">T2</th>
-                  <th className="px-4 py-2.5 text-right">Stop Loss</th>
-                  <th className="px-4 py-2.5 text-right">Horizon</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line">
-                {results.map(r => {
-                  const p   = r.prediction
-                  const sig = SIGNAL_META[p.signal] || SIGNAL_META.HOLD
-                  return (
-                    <tr key={r.symbol} className="hover:bg-raised transition-colors">
-                      <td className="px-4 py-3 font-mono font-bold text-primary">{r.symbol}</td>
-                      <td className={`px-4 py-3 font-semibold whitespace-nowrap ${sig.color}`}>
-                        {sig.icon} {p.signal?.replace('_', ' ')}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="flex items-center justify-end gap-2">
-                          <div className="w-16 h-1.5 bg-raised rounded-full overflow-hidden">
-                            <div className={`h-full rounded-full ${sig.bar}`} style={{ width: `${p.confidence}%` }} />
-                          </div>
-                          <span className={`font-bold tabular-nums ${sig.color}`}>{p.confidence}%</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right text-secondary tabular-nums">{p.entry_low}–{p.entry_high}</td>
-                      <td className="px-4 py-3 text-right text-up tabular-nums font-semibold">{p.target1}</td>
-                      <td className="px-4 py-3 text-right text-up tabular-nums">{p.target2}</td>
-                      <td className="px-4 py-3 text-right text-down tabular-nums font-semibold">{p.stop_loss}</td>
-                      <td className="px-4 py-3 text-right text-muted text-xs whitespace-nowrap">{p.time_horizon}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Per-stock reasoning */}
-          <div className="space-y-2">
-            <p className="text-xs font-semibold text-muted uppercase tracking-wider">Trade Reasoning</p>
-            {results.map(r => {
-              const p   = r.prediction
-              const sig = SIGNAL_META[p.signal] || SIGNAL_META.HOLD
-              return (
-                <div key={r.symbol} className="bg-inset rounded-lg px-4 py-3 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-bold text-primary">{r.symbol}</span>
-                    {r.context?.info?.name && <span className="text-xs text-muted">{r.context.info.name}</span>}
-                    <span className={`ml-auto text-xs font-semibold ${sig.color}`}>{sig.icon} {p.signal?.replace('_', ' ')}</span>
-                  </div>
-                  <p className="text-xs text-secondary leading-relaxed">{p.reasoning}</p>
-                  {p.key_catalyst && (
-                    <p className="text-xs text-warn">⚡ {p.key_catalyst}</p>
-                  )}
-                  {p.risk_factors?.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5">
-                      {p.risk_factors.map((rf, i) => (
-                        <span key={i} className="text-[10px] text-warn bg-warn-tint px-2 py-0.5 rounded-full">{rf}</span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-
-          {errors.length > 0 && (
-            <p className="text-xs text-muted">No data for: {errors.map(e => e.symbol).join(', ')}</p>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export default function PSXPage({ favorites, onToggleFavorite }) {
   const [data, setData]           = useState(null)
   const [loading, setLoading]     = useState(true)
@@ -148,10 +38,6 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
   const [sortDir, setSortDir]     = useState('desc')
   const [sectorFilter, setSector] = useState('')
   const [page, setPage]           = useState(0)
-  const [selected, setSelected]   = useState([])        // symbol strings
-  const [analyzing, setAnalyzing] = useState(false)
-  const [analyzeErr, setAnalyzeErr] = useState('')
-  const [result, setResult]       = useState(null)
   const [refreshMsg, setRefreshMsg] = useState('')
   const PAGE_SIZE = 50
 
@@ -203,30 +89,12 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
     setPage(0)
   }
 
-  function toggleStock(sym) {
-    setSelected(prev => prev.includes(sym) ? prev.filter(s=>s!==sym) : [...prev, sym])
-  }
-
-  async function analyzeSelected() {
-    if (!selected.length) return
-    setAnalyzing(true); setAnalyzeErr(''); setResult(null)
-    try {
-      const data = await api.analyzeStockBatch(selected)
-      setResult(data)
-    } catch (e) {
-      setAnalyzeErr(e.message)
-    } finally {
-      setAnalyzing(false)
-    }
-  }
-
   // Use computed index stats (derived from stock data — always reliable)
   const indicesComputed = data?.indices_computed || {}
   const INDEX_ORDER = ['KSE100', 'KSE100PR', 'KMI30', 'KMIALLSHR']
 
   return (
     <div>
-      {result && <BatchResultsPanel result={result} onClose={() => setResult(null)} />}
 
       {/* Header */}
       <div className="flex items-center justify-between mb-5">
@@ -307,56 +175,6 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
         </div>
       )}
 
-      {/* Selected stocks action bar */}
-      {selected.length > 0 && (
-        <div className="panel p-3 mb-4 flex flex-col gap-2 border-accent bg-accent-tint">
-          <div className="flex items-center gap-3 flex-wrap">
-            <span className="text-sm font-medium text-accent-strong">{selected.length} stocks selected:</span>
-            <div className="flex flex-wrap gap-1">
-              {selected.map(sym => (
-                <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-surface border border-line rounded-full text-xs font-mono text-primary">
-                  {sym}
-                  <button onClick={() => toggleStock(sym)} className="text-muted hover:text-danger">×</button>
-                </span>
-              ))}
-            </div>
-            <div className="ml-auto flex items-center gap-2">
-              {analyzeErr && <span className="text-xs text-danger">{analyzeErr}</span>}
-              <button className="btn-ghost text-xs text-danger" onClick={() => setSelected([])}>Clear</button>
-              <button
-                className="btn text-sm"
-                onClick={() => selected.length && window.dispatchEvent(new CustomEvent('psx:goto', {
-                  detail: { page: 'deepdive', symbols: [...selected] },
-                }))}
-                disabled={analyzing}
-                title="Open full Deep Dive page (charts · news · AI verdict) for the selected stocks"
-              >
-                Deep Dive → ({selected.length})
-              </button>
-              <button className="btn btn-primary text-sm" onClick={analyzeSelected} disabled={analyzing}>
-                {analyzing
-                  ? <><Loader2 className="w-4 h-4 animate-spin"/>Analyzing {selected.length} stocks…</>
-                  : <><Wand2 className="w-4 h-4"/>Quick Analyze ({selected.length})</>
-                }
-              </button>
-            </div>
-          </div>
-          {analyzing && (
-            <div className="text-xs text-secondary border-t border-line pt-2 space-y-1">
-              <p className="text-muted">Running parallel TA + AI analysis on:</p>
-              <div className="flex flex-wrap gap-1.5">
-                {selected.map(sym => (
-                  <span key={sym} className="flex items-center gap-1 px-2 py-0.5 bg-violet-tint rounded-full text-violet text-xs font-mono">
-                    <Loader2 className="w-2.5 h-2.5 animate-spin" />{sym}
-                  </span>
-                ))}
-              </div>
-              <p className="text-muted text-[10px]">Each stock: yfinance historical → TA indicators → GPT analysis · all parallel</p>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Loading / error */}
       {loading && (
         <div className="flex items-center justify-center py-16 gap-3 text-secondary">
@@ -394,16 +212,6 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
                 <thead>
                   <tr className="border-b border-line-strong bg-inset">
                     <th className="px-2 py-2.5 w-8" title="Favorite">★</th>
-                    <th className="px-3 py-2.5 w-10">
-                      <button className="text-muted hover:text-secondary text-xs"
-                        onClick={() => {
-                          const vis = paged.map(s => s.SYMBOL)
-                          const allSel = vis.every(s => selected.includes(s))
-                          setSelected(prev => allSel ? prev.filter(s => !vis.includes(s)) : [...new Set([...prev, ...vis])])
-                        }}>
-                        ☑
-                      </button>
-                    </th>
                     {COLS.map(col => (
                       <th key={col.key}
                         className="px-3 py-2.5 text-left text-xs font-medium text-muted whitespace-nowrap cursor-pointer hover:text-primary select-none"
@@ -420,21 +228,12 @@ export default function PSXPage({ favorites, onToggleFavorite }) {
                   {paged.map((stock, i) => {
                     const chgNum = pct(stock['CHANGE (%)'])
                     const isKMI  = (stock['LISTED IN']||'').toLowerCase().includes('kmi')
-                    const isSel  = selected.includes(stock.SYMBOL)
                     return (
-                      <tr key={i}
-                        className={`hover:bg-raised transition-colors cursor-pointer ${isSel?'bg-accent-tint':''}`}
-                        onClick={() => toggleStock(stock.SYMBOL)}>
-                        <td className="px-2 py-2 text-center" onClick={e => e.stopPropagation()}>
+                      <tr key={i} className="hover:bg-raised transition-colors">
+                        <td className="px-2 py-2 text-center">
                           {onToggleFavorite && (
                             <StarButton symbol={stock.SYMBOL} favorites={favorites} onToggle={onToggleFavorite} size={15} />
                           )}
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          {isSel
-                            ? <CheckSquare className="w-4 h-4 text-accent mx-auto"/>
-                            : <Square className="w-4 h-4 text-muted mx-auto"/>
-                          }
                         </td>
                         <td className="px-3 py-2 font-mono font-semibold text-primary whitespace-nowrap">
                           {stock.SYMBOL}
