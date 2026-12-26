@@ -1,11 +1,20 @@
 import os
+import subprocess
 import sys
 from datetime import date, timedelta
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+
+def run_isolated(code: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run `code` in a fresh interpreter at the repo root with `env` layered on
+    os.environ, so module-level imports (secrets, DB engine) start clean."""
+    return subprocess.run([sys.executable, "-c", code], cwd=ROOT, env={**os.environ, **env},
+                          capture_output=True, text=True, timeout=120)
 
 
 def make_candles(n=200, start=100.0, drift=0.3, noise=1.0, seed=7, vol=100_000, end=date(2026, 12, 14)):

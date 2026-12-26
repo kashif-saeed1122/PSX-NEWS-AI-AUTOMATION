@@ -1,8 +1,8 @@
 """Password hashing + JWT + auth/tier dependencies.
 
-Replaces the hardcoded `admin/admin123` flow with proper DB-backed users.
-The env admin still works as a fallback (auto-created on first server boot
-as a PRO user) so existing tooling doesn't break.
+DB-backed users. The env admin (ADMIN_USERNAME / ADMIN_PASSWORD, both from
+.env, no built-in defaults for the password or the JWT secret) is
+auto-created on first server boot so existing tooling doesn't break.
 
 Tier rules:
     FREE   — anyone signed up
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -27,12 +28,23 @@ from db.models import User
 
 # ─── Config ───────────────────────────────────────────────────────
 
-# Accept both names: render.yaml / worker/index.js provision JWT_SECRET
-SECRET_KEY    = os.getenv("JWT_SECRET_KEY") or os.getenv("JWT_SECRET") or "psx-dashboard-secret-2025"
+def _required_env(*names: str, environ: Optional[Mapping[str, str]] = None) -> str:
+    """First non-blank value among `names`; refuse to start without one.
+    There are deliberately no built-in fallbacks for secrets."""
+    env = os.environ if environ is None else environ
+    for name in names:
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    raise RuntimeError(f"Missing required setting: set {names[0]} in .env (blank values count as missing).")
+
+
+# The JWT secret may be set as JWT_SECRET_KEY or JWT_SECRET; both names are accepted.
+SECRET_KEY    = _required_env("JWT_SECRET_KEY", "JWT_SECRET")
 ALGORITHM     = "HS256"
 TOKEN_HOURS   = 8
 ADMIN_USER    = os.getenv("ADMIN_USERNAME", "admin")
-ADMIN_PASS    = os.getenv("ADMIN_PASSWORD", "admin123")
+ADMIN_PASS    = _required_env("ADMIN_PASSWORD")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
