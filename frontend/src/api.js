@@ -75,25 +75,6 @@ export const api = {
 
   me()                  { return request('/auth/me') },
 
-  // ── Subscriptions + Payments ──────────────────────────────────
-  getTiers()            { return fetch(BASE + '/subscriptions/tiers').then(r => r.json()) },
-  getMySubscription()   { return request('/subscriptions/me') },
-  startTrial()          { return request('/subscriptions/start-trial', { method: 'POST' }) },
-  initiatePayment(tier, method, months = 1) {
-    return request('/payments/initiate', {
-      method: 'POST',
-      body: JSON.stringify({ tier, method, months }),
-    })
-  },
-  confirmPayment(txn_ref, tier, months = 1) {
-    return request('/payments/confirm', {
-      method: 'POST',
-      body: JSON.stringify({ txn_ref, tier, months }),
-    })
-  },
-  /** Admin — list pending payments from OTHER users. */
-  getPendingPayments() { return request('/payments/pending') },
-
   // ── Favorites ─────────────────────────────────────────────────
   getFavorites()          { return request('/favorites') },
   addFavorite(symbol)     { return request(`/favorites/${symbol}`, { method: 'POST' }) },
@@ -101,45 +82,11 @@ export const api = {
 
   // ── Admin — user management ───────────────────────────────────
   getUsers()           { return request('/admin/users') },
-
-  // ── Admin — LLM config ────────────────────────────────────────
-  getLlmConfig()       { return request('/admin/llm') },
-  setLlmDefault(provider, model, caps = {}) {
-    return request('/admin/llm', {
-      method: 'POST',
-      body: JSON.stringify({ provider, model, ...caps }),
-    })
-  },
-  setUserLlm(userId, provider, model) {
-    return request(`/admin/users/${userId}/llm`, {
-      method: 'POST',
-      body: JSON.stringify({ provider: provider || null, model: model || null }),
-    })
-  },
-  setUserTier(userId, tier) {
-    return request(`/admin/users/${userId}/tier`, {
-      method: 'POST',
-      body: JSON.stringify({ tier }),
-    })
-  },
   setUserAdmin(userId, is_admin) {
     return request(`/admin/users/${userId}/admin`, {
       method: 'POST',
       body: JSON.stringify({ is_admin }),
     })
-  },
-  /** Grant/revoke a user's access to the best-stocks screener. */
-  setUserBestPicks(userId, enabled) {
-    return request(`/admin/users/${userId}/best-picks`, {
-      method: 'POST',
-      body: JSON.stringify({ enabled }),
-    })
-  },
-  /** User's own payment history. */
-  getMyPayments()      { return request('/payments/me') },
-  /** Cancel one of your own pending payments. */
-  cancelPayment(payment_id) {
-    return request(`/payments/cancel/${payment_id}`, { method: 'POST' })
   },
 
   // ── Data ──────────────────────────────────────────────────────
@@ -147,32 +94,8 @@ export const api = {
   getNews()            { return request('/data/news') },
   getPSX()             { return request('/data/psx') },
   refreshPSX()         { return request('/data/psx/refresh', { method: 'POST' }) },
-  getReport()          { return request('/data/report') },
-  getReportsHistory()  { return request('/data/reports/history') },
-  getPosts()           { return request('/data/posts') },
-
-  // ── Pipeline ──────────────────────────────────────────────────
-  getPipelineStatus()  { return request('/pipeline/status') },
-
-  /** Returns an EventSource — caller must close it. mode = 'full' | 'data' | 'analyze' */
-  openPipelineSSE(mode = 'full') {
-    const token = getToken()
-    return new EventSource(
-      `${BASE}/pipeline/run?token=${encodeURIComponent(token)}&mode=${mode}`
-    )
-  },
-
-  // ── Custom analysis ───────────────────────────────────────────
-  runCustomAnalysis(articles, analysisDate, selectedSymbols = null) {
-    return request('/analysis/custom', {
-      method: 'POST',
-      body: JSON.stringify({
-        articles,
-        analysis_date:    analysisDate,
-        selected_symbols: selectedSymbols?.length ? selectedSymbols : null,
-      }),
-    })
-  },
+  /** Fetch the news feeds into the DB; returns {ok, sources:[{name, ok, error}]}. */
+  refreshNews()        { return request('/data/news/refresh', { method: 'POST' }) },
 
   // ── Live Market ───────────────────────────────────────────────
   /** Ticker strip: current prices for all watchlist stocks. */
@@ -180,67 +103,6 @@ export const api = {
 
   /** OHLCV + TA for a symbol. timeframe: 1D|1W|1M|3M|1Y */
   getHistorical(symbol, timeframe)  { return request(`/stocks/historical/${symbol}?timeframe=${timeframe}`) },
-
-  /** Per-stock news split (no AI). `company` improves headline matching. */
-  getStockNews(symbol, company = '') {
-    const q = company ? `?company=${encodeURIComponent(company)}` : ''
-    return request(`/stocks/${symbol}/news${q}`)
-  },
-
-  /** GPT trader-mindset analysis for a stock. */
-  analyzeStock(symbol)              {
-    return request('/stocks/analyze', {
-      method: 'POST',
-      body: JSON.stringify({ symbol }),
-    })
-  },
-
-  /** GPT trader-mindset analysis for multiple stocks in parallel. */
-  analyzeStockBatch(symbols) {
-    return request('/stocks/analyze/batch', {
-      method: 'POST',
-      body: JSON.stringify({ symbols }),
-    })
-  },
-
-  /** Generate a social post via GPT. */
-  generatePost(symbol, tone, platform) {
-    return request('/posts/generate', {
-      method: 'POST',
-      body: JSON.stringify({ symbol, tone, platform }),
-    })
-  },
-
-  // ── Per-stock run config ──────────────────────────────────────
-  /** A user's saved evaluation prefs for a stock (pre-fills the config drawer). */
-  getStockConfig(symbol)            { return request(`/stocks/${symbol}/config`) },
-  saveStockConfig(symbol, cfg)      {
-    return request(`/stocks/${symbol}/config`, { method: 'PUT', body: JSON.stringify(cfg) })
-  },
-  /** Already-fetched articles (with ids) relevant to a stock, for the news picker. */
-  getStockNewsOptions(symbol, company = '', days = 7) {
-    const q = new URLSearchParams({ ...(company ? { company } : {}), days: String(days) }).toString()
-    return request(`/stocks/${symbol}/news-options?${q}`)
-  },
-
-  // ── Selected-stocks evaluation run (≤20) + draft posts ─────────
-  /** stocks: [{symbol, candle_months, include_nccpl, include_sector_peers, article_ids}] */
-  runSelected(stocks, saveConfig = true) {
-    return request('/runs/selected', {
-      method: 'POST',
-      body: JSON.stringify({ stocks, save_config: saveConfig }),
-    })
-  },
-  getSelectedRun(runId)             { return request(`/runs/selected/${runId}`) },
-  publishSelectedDrafts(runId, channels = null) {
-    return request(`/runs/selected/${runId}/publish`, {
-      method: 'POST',
-      body: JSON.stringify({ channels }),
-    })
-  },
-
-  // ── Best-stocks screener (admin / granted) ─────────────────────
-  getBestPicks(topN = 15)           { return request(`/best-picks?top_n=${topN}`) },
 
   // ── Shariah KSE-100 (universe · data · grounded analysis runs) ─
   getShariahUniverse(versionId = null) {

@@ -1,17 +1,11 @@
 import { useState, useEffect } from 'react'
 import { api } from '../api'
-import PipelinePage    from '../pages/PipelinePage'
 import NewsPage        from '../pages/NewsPage'
 import PSXPage         from '../pages/PSXPage'
-import ReportPage      from '../pages/ReportPage'
-import PostsPage       from '../pages/PostsPage'
 import LiveMarketPage  from '../pages/LiveMarketPage'
 import NCCPLPage       from '../pages/NCCPLPage'
-import PricingPage     from '../pages/PricingPage'
-import StockDeepDivePage from '../pages/StockDeepDivePage'
 import AdminPage       from '../pages/AdminPage'
 import FavoritesPage   from '../pages/FavoritesPage'
-import BestPicksPage   from '../pages/BestPicksPage'
 import ShariahPage     from '../pages/ShariahPage'
 import Sidebar         from './Sidebar'
 import Topbar          from './Topbar'
@@ -20,32 +14,32 @@ import { useFavorites } from '../favorites'
 const TITLES = {
   live:      'Live Desk',
   psx:       'PSX Universe',
-  deepdive:  'Deep Dive',
   favorites: 'Favorites',
   news:      'Newsroom',
   nccpl:     'Insider Wire',
-  report:    'Today’s Brief',
-  bestpicks: 'Best Picks',
   shariah:   'Shariah KSE-100',
-  pipeline:  'Run Pipeline',
-  posts:     'Distribution',
-  pricing:   'Subscription',
   admin:     'Admin',
+}
+
+const PAGES = {
+  live:      LiveMarketPage,
+  psx:       PSXPage,
+  favorites: FavoritesPage,
+  news:      NewsPage,
+  nccpl:     NCCPLPage,
+  shariah:   ShariahPage,
+  admin:     AdminPage,
 }
 
 export default function Dashboard({ onLogout }) {
   const [page, setPage]   = useState('live')
   const [status, setStatus] = useState(null)
-  const [deepDive, setDeepDive] = useState({ symbols: [], articles: [] })
   const [menuOpen, setMenuOpen] = useState(false)
   const { favorites, toggle: toggleFavorite, error: favError, clearError } = useFavorites()
   const [me, setMe]       = useState(() => ({
-    tier:  localStorage.getItem('psx_tier')  || 'free',
     email: localStorage.getItem('psx_email') || '',
     name:  localStorage.getItem('psx_name')  || '',
     is_admin: localStorage.getItem('psx_is_admin') === 'true',
-    can_view_best_picks: localStorage.getItem('psx_best_picks') === 'true',
-    subscription: null,
   }))
 
   useEffect(() => {
@@ -54,61 +48,32 @@ export default function Dashboard({ onLogout }) {
     return () => clearInterval(iv)
   }, [])
 
-  // Re-fetch the user's tier/subscription on mount so the topbar is fresh
+  // Re-fetch the user on mount so the sidebar and admin gate are fresh
   useEffect(() => {
     api.me().then(u => {
       setMe({
-        tier:         u.tier  || 'free',
-        email:        u.email || '',
-        name:         u.name  || '',
-        is_admin:     !!u.is_admin,
-        can_view_best_picks: !!u.can_view_best_picks,
-        subscription: u.subscription || null,
+        email:    u.email || '',
+        name:     u.name  || '',
+        is_admin: !!u.is_admin,
       })
-      localStorage.setItem('psx_tier',  u.tier  || 'free')
       localStorage.setItem('psx_email', u.email || '')
       localStorage.setItem('psx_name',  u.name  || '')
       localStorage.setItem('psx_is_admin', String(!!u.is_admin))
-      localStorage.setItem('psx_best_picks', String(!!u.can_view_best_picks))
     }).catch(() => {})
   }, [])
 
-  // PaywallStub + child components can navigate to Pricing via a window event,
-  // avoiding having to thread setPage through every page component.
+  // Pages can switch page via a window event ('psx:goto', detail = page id).
   useEffect(() => {
     const onGoto = (e) => {
-      // String form: just switch page (back-compat with PaywallStub).
-      if (typeof e.detail === 'string') { setPage(e.detail); return }
-      // Object form: switch page + carry a payload (e.g. deep-dive selection).
-      if (e.detail && typeof e.detail === 'object' && e.detail.page) {
-        if (e.detail.page === 'deepdive') {
-          setDeepDive({
-            symbols:  e.detail.symbols  || [],
-            articles: e.detail.articles || [],
-          })
-        }
-        setPage(e.detail.page)
-      }
+      const id = typeof e.detail === 'string' ? e.detail : e.detail?.page
+      if (id) setPage(id)
     }
     window.addEventListener('psx:goto', onGoto)
     return () => window.removeEventListener('psx:goto', onGoto)
   }, [])
 
-  const Page = {
-    live:     LiveMarketPage,
-    favorites: FavoritesPage,
-    pipeline: PipelinePage,
-    news:     NewsPage,
-    psx:      PSXPage,
-    nccpl:    NCCPLPage,
-    report:   ReportPage,
-    deepdive: StockDeepDivePage,
-    posts:    PostsPage,
-    pricing:  PricingPage,
-    bestpicks: BestPicksPage,
-    shariah:  ShariahPage,
-    admin:    AdminPage,
-  }[page]
+  // Unknown or retired page ids fall back to the Live Desk instead of a blank screen.
+  const Page = PAGES[page] || LiveMarketPage
 
   function navigate(id) {
     setPage(id)
@@ -132,9 +97,7 @@ export default function Dashboard({ onLogout }) {
         page={page}
         onNavigate={navigate}
         me={me}
-        status={status}
         onLogout={onLogout}
-        onGoPricing={() => navigate('pricing')}
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
       />
@@ -143,8 +106,6 @@ export default function Dashboard({ onLogout }) {
         <Topbar
           title={TITLES[page] || ''}
           status={status}
-          me={me}
-          onGoPricing={() => navigate('pricing')}
           onLogout={onLogout}
           onOpenMenu={() => setMenuOpen(true)}
         />
@@ -154,8 +115,6 @@ export default function Dashboard({ onLogout }) {
             <Page
               status={status}
               onStatusRefresh={() => api.getStatus().then(setStatus).catch(() => {})}
-              symbols={deepDive.symbols}
-              articles={deepDive.articles}
               favorites={favorites}
               onToggleFavorite={toggleFavorite}
             />

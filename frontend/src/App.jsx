@@ -9,9 +9,8 @@ export default function App() {
 
   function handleAuth(data) {
     // Both /auth/login and /auth/signup return the same shape:
-    // { access_token, token_type, user_id, email, name, tier }
+    // { access_token, token_type, user_id, email, name, is_admin }
     localStorage.setItem('psx_token', data.access_token)
-    localStorage.setItem('psx_tier',  data.tier  || 'free')
     localStorage.setItem('psx_email', data.email || '')
     localStorage.setItem('psx_name',  data.name  || '')
     localStorage.setItem('psx_is_admin', String(!!data.is_admin))
@@ -20,7 +19,6 @@ export default function App() {
 
   function handleLogout() {
     localStorage.removeItem('psx_token')
-    localStorage.removeItem('psx_tier')
     localStorage.removeItem('psx_email')
     localStorage.removeItem('psx_name')
     localStorage.removeItem('psx_is_admin')

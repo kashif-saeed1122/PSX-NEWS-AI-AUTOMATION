@@ -1,7 +1,6 @@
 import {
-  Activity, Globe, SearchCheck, Star,
-  Newspaper, Eye, FileText, Trophy,
-  Play, Send, CreditCard, Shield,
+  Activity, Globe, Star,
+  Newspaper, Eye, Shield,
   LogOut, X, ShieldCheck,
 } from 'lucide-react'
 
@@ -19,7 +18,6 @@ const GROUPS = [
     items: [
       { id: 'live',      label: 'Live Desk',    Icon: Activity },
       { id: 'psx',       label: 'PSX Universe', Icon: Globe },
-      { id: 'deepdive',  label: 'Deep Dive',    Icon: SearchCheck },
       { id: 'favorites', label: 'Favorites',    Icon: Star },
     ],
   },
@@ -28,44 +26,16 @@ const GROUPS = [
     items: [
       { id: 'news',      label: 'Newsroom',      Icon: Newspaper },
       { id: 'nccpl',     label: 'Insider Wire',  Icon: Eye },
-      { id: 'report',    label: 'Today’s Brief', Icon: FileText },
       { id: 'shariah',   label: 'Shariah KSE-100', Icon: ShieldCheck },
-      { id: 'bestpicks', label: 'Best Picks',    Icon: Trophy, gated: 'bestpicks' },
-    ],
-  },
-  {
-    label: 'Automation', color: 'violet',
-    items: [
-      { id: 'pipeline', label: 'Run Pipeline', Icon: Play },
-      { id: 'posts',    label: 'Distribution', Icon: Send },
     ],
   },
   {
     label: 'Account', color: 'warn',
     items: [
-      { id: 'pricing', label: 'Subscription', Icon: CreditCard },
       { id: 'admin',   label: 'Admin',        Icon: Shield, gated: 'admin' },
     ],
   },
 ]
-
-function TierPill({ me, onGoPricing }) {
-  const tier = (me.tier || 'free').toLowerCase()
-  const cls = {
-    free:  'bg-raised text-muted',
-    basic: 'bg-accent-tint text-accent-strong',
-    pro:   'bg-accent text-white',
-  }[tier] || 'bg-raised text-muted'
-  return (
-    <button
-      onClick={onGoPricing}
-      className={`font-mono text-[10px] uppercase tracking-wider px-2.5 py-1 rounded-full ${cls}`}
-      title="View plans & billing"
-    >
-      {tier}
-    </button>
-  )
-}
 
 function NavItem({ item, color, active, onNavigate }) {
   const c = COLOR[color]
@@ -82,13 +52,11 @@ function NavItem({ item, color, active, onNavigate }) {
   )
 }
 
-export default function Sidebar({ page, onNavigate, me, status, onLogout, onGoPricing, open, onClose }) {
+export default function Sidebar({ page, onNavigate, me, onLogout, open, onClose }) {
   const visible = (item) => {
-    if (item.gated === 'bestpicks') return me.is_admin || me.can_view_best_picks
     if (item.gated === 'admin')     return me.is_admin
     return true
   }
-  const running = !!status?.pipeline_running
 
   const body = (
     <div className="h-full w-60 bg-surface border-r border-line flex flex-col">
@@ -130,17 +98,12 @@ export default function Sidebar({ page, onNavigate, me, status, onLogout, onGoPr
 
       {/* Footer — pinned */}
       <div className="px-4 py-4 border-t border-line space-y-3 shrink-0">
-        <div className={`chip ${running ? 'chip-violet' : 'chip-muted'}`}>
-          <span className={`dot ${running ? 'bg-violet dot-pulse' : 'bg-muted'}`} />
-          {running ? 'Pipeline live' : 'Standing by'}
-        </div>
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="text-secondary text-xs truncate">{me.name || me.email || 'Trader'}</div>
             {me.name && me.email && <div className="text-muted text-[11px] truncate">{me.email}</div>}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <TierPill me={me} onGoPricing={onGoPricing} />
             <button
               onClick={onLogout}
               className="text-secondary hover:text-primary p-1 rounded-lg hover:bg-raised"

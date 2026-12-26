@@ -2,10 +2,6 @@ import { useState, useEffect } from 'react'
 import { api } from '../api'
 import { StarButton } from '../favorites'
 
-function openDeepDive(symbols) {
-  window.dispatchEvent(new CustomEvent('psx:goto', { detail: { page: 'deepdive', symbols } }))
-}
-
 export default function FavoritesPage({ favorites, onToggleFavorite }) {
   const [live, setLive] = useState([])
   const syms = [...(favorites || [])]
@@ -22,8 +18,8 @@ export default function FavoritesPage({ favorites, onToggleFavorite }) {
         <div className="eyebrow-accent mb-3">FAVORITES</div>
         <h2 className="masthead text-3xl mb-4">No favorites yet.</h2>
         <p className="text-secondary text-sm leading-relaxed">
-          Tap the <span className="text-warn">★</span> on any stock — in the Live Desk
-          watchlist or a Deep-Dive header — and it lands here and pins to the top of your Live Desk.
+          Tap the <span className="text-warn">★</span> on any stock in the Live Desk
+          watchlist and it lands here and pins to the top of your Live Desk.
         </p>
       </div>
     )
@@ -36,7 +32,6 @@ export default function FavoritesPage({ favorites, onToggleFavorite }) {
           <div className="eyebrow-accent mb-1">FAVORITES</div>
           <h2 className="masthead text-2xl lg:text-3xl">{syms.length} starred</h2>
         </div>
-        <button onClick={() => openDeepDive(syms)} className="btn btn-primary">Deep Dive all →</button>
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-6">
@@ -59,9 +54,6 @@ export default function FavoritesPage({ favorites, onToggleFavorite }) {
                   </div>
                 )}
               </div>
-              <button onClick={() => openDeepDive([sym])} className="btn-ghost text-xs whitespace-nowrap">
-                Deep Dive →
-              </button>
             </div>
           )
         })}

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { api } from '../api'
 import { StarButton } from '../favorites'
 import {
@@ -9,7 +9,6 @@ import {
 // ── Constants ──────────────────────────────────────────────────────────────
 
 const ALL_CHIPS = WATCHLIST
-const TONES = ['Bullish','Bearish','Neutral','Breaking','Weekly']
 
 // ── News tag detector — editorial labels, no colour blocks ────────────────
 
@@ -134,181 +133,6 @@ function StatsBar({ ohlcv, info, ta }) {
   )
 }
 
-// ── AI Predictions Panel ──────────────────────────────────────────────────
-
-function AIPredictions({ symbol }) {
-  const [state,    setState]    = useState('idle')
-  const [result,   setResult]   = useState(null)
-  const [errorMsg, setErrorMsg] = useState('')
-
-  useEffect(() => {
-    setState('idle')
-    setResult(null)
-    setErrorMsg('')
-  }, [symbol])
-
-  const run = useCallback(async () => {
-    setState('loading')
-    setResult(null)
-    try {
-      const data = await api.analyzeStock(symbol)
-      setResult(data)
-      setState('done')
-    } catch (e) {
-      setErrorMsg(e.message)
-      setState('error')
-    }
-  }, [symbol])
-
-  const p = result?.prediction
-  const signalTone = (sig) =>
-    sig?.includes('BUY')  ? { text: 'text-up',   bg: 'bg-up' } :
-    sig?.includes('SELL') ? { text: 'text-down', bg: 'bg-down' } :
-    { text: 'text-warn', bg: 'bg-warn' }
-
-  return (
-    <div className="panel panel-violet">
-      <div className="flex items-baseline justify-between px-4 pt-3 pb-2 border-b border-line">
-        <div className="eyebrow text-violet">AI Trader Brief</div>
-        <div className="flex items-baseline gap-3">
-          <button
-            onClick={() => window.dispatchEvent(new CustomEvent('psx:goto', {
-              detail: { page: 'deepdive', symbols: [symbol] },
-            }))}
-            className="btn-ghost text-xs"
-            title="Open the full deep-dive page for this stock"
-          >
-            Full deep-dive →
-          </button>
-          <button
-            onClick={run}
-            disabled={state === 'loading'}
-            className="btn btn-primary"
-          >
-            {state === 'loading' ? 'Running…' : `Analyse ${symbol} →`}
-          </button>
-        </div>
-      </div>
-
-      <div className="p-4 space-y-4">
-        {state === 'idle' && (
-          <p className="text-muted text-sm py-6 text-center font-mono">
-            <span className="text-secondary">›</span> Tap analyse to brief the desk on {symbol}.
-          </p>
-        )}
-
-        {state === 'error' && (
-          <div className="font-mono text-xs uppercase tracking-wider text-danger">
-            &gt; {errorMsg}
-          </div>
-        )}
-
-        {state === 'loading' && (
-          <div className="space-y-2 animate-pulse">
-            {[90, 70, 80, 60].map((w, i) => (
-              <div key={i} className="h-3 bg-raised rounded" style={{ width: `${w}%` }} />
-            ))}
-          </div>
-        )}
-
-        {state === 'done' && p && (
-          <>
-            {/* Headline signal */}
-            <div>
-              <div className="eyebrow mb-1">VERDICT</div>
-              <div className="flex items-baseline justify-between gap-4">
-                <div className={`font-display font-bold text-3xl tracking-tight ${signalTone(p.signal).text}`}>
-                  {p.signal?.replace('_', ' ')}
-                </div>
-                <div className="text-right">
-                  <div className="eyebrow">CONFIDENCE</div>
-                  <div className={`font-mono text-2xl num font-semibold ${signalTone(p.signal).text}`}>
-                    {p.confidence}<span className="text-muted text-sm"> /100</span>
-                  </div>
-                </div>
-              </div>
-              <div className="h-px bg-line mt-2 relative">
-                <div
-                  className={`absolute inset-y-0 left-0 ${signalTone(p.signal).bg}`}
-                  style={{ width: `${p.confidence}%`, height: '2px', top: '-1px' }}
-                />
-              </div>
-            </div>
-
-            {/* Entry / Targets / SL — clean monospaced grid */}
-            <div className="grid grid-cols-2 gap-x-6 gap-y-3 font-mono">
-              <div>
-                <div className="eyebrow mb-0.5">ENTRY</div>
-                <div className="text-primary num text-sm">{p.entry_low} <span className="text-muted">·</span> {p.entry_high}</div>
-              </div>
-              <div>
-                <div className="eyebrow mb-0.5">TARGET 1</div>
-                <div className="num text-sm text-up">{p.target1 ?? '—'}</div>
-              </div>
-              <div>
-                <div className="eyebrow mb-0.5">TARGET 2</div>
-                <div className="num text-sm text-up">{p.target2 ?? '—'}</div>
-              </div>
-              <div>
-                <div className="eyebrow mb-0.5">STOP LOSS</div>
-                <div className="num text-sm text-down">{p.stop_loss ?? '—'}</div>
-              </div>
-            </div>
-
-            {p.time_horizon && (
-              <div className="border-t border-line pt-2 flex items-baseline gap-2">
-                <span className="eyebrow">HORIZON</span>
-                <span className="font-mono text-sm text-primary">{p.time_horizon}</span>
-              </div>
-            )}
-
-            {p.reasoning && (
-              <div className="text-sm text-primary leading-relaxed font-sans border-l-2 border-violet pl-3">
-                {p.reasoning}
-              </div>
-            )}
-
-            {(p.trend_assessment || p.momentum_assessment) && (
-              <div className="grid grid-cols-2 gap-4">
-                {p.trend_assessment && (
-                  <div>
-                    <div className="eyebrow mb-1">TREND</div>
-                    <div className="text-secondary text-sm leading-snug">{p.trend_assessment}</div>
-                  </div>
-                )}
-                {p.momentum_assessment && (
-                  <div>
-                    <div className="eyebrow mb-1">MOMENTUM</div>
-                    <div className="text-secondary text-sm leading-snug">{p.momentum_assessment}</div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {p.risk_factors?.length > 0 && (
-              <div>
-                <div className="eyebrow mb-1.5">RISK</div>
-                <ul className="space-y-1">
-                  {p.risk_factors.map((r, i) => (
-                    <li key={i} className="flex items-start gap-2 text-sm text-secondary">
-                      <span className="text-warn">—</span>
-                      <span>{r}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <p className="font-mono text-[10px] uppercase tracking-wider text-muted pt-2 border-t border-line">
-              Not financial advice. Do your own research.
-            </p>
-          </>
-        )}
-      </div>
-    </div>
-  )
-}
-
 // ── News Feed ─────────────────────────────────────────────────────────────
 
 function NewsFeed() {
@@ -380,99 +204,6 @@ function NewsFeed() {
   )
 }
 
-// ── Post Generator ────────────────────────────────────────────────────────
-
-function PostGenerator({ symbol }) {
-  const [tone,     setTone]     = useState('Bullish')
-  const [platform, setPlatform] = useState('facebook')
-  const [post,     setPost]     = useState('')
-  const [loading,  setLoading]  = useState(false)
-  const [copied,   setCopied]   = useState(false)
-  const [error,    setError]    = useState('')
-
-  const generate = async () => {
-    setLoading(true); setPost(''); setError('')
-    try {
-      const res = await api.generatePost(symbol, tone, platform)
-      setPost(res.post)
-    } catch (e) { setError(e.message) } finally { setLoading(false) }
-  }
-
-  const copy = () => {
-    if (!post) return
-    navigator.clipboard.writeText(post)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  return (
-    <div className="panel panel-violet">
-      <div className="px-4 pt-3 pb-2 border-b border-line">
-        <div className="eyebrow text-violet">Compose · Channel Post</div>
-      </div>
-
-      <div className="p-4 space-y-3">
-        {/* Platform toggle — segmented bar */}
-        <div className="flex border border-line rounded-lg overflow-hidden">
-          {['facebook', 'whatsapp'].map(p => (
-            <button
-              key={p}
-              onClick={() => setPlatform(p)}
-              className={`flex-1 py-2 font-mono text-xs uppercase tracking-wider transition-colors ${
-                platform === p ? 'bg-accent text-white' : 'text-secondary hover:bg-raised'
-              }`}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-
-        {/* Tone */}
-        <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-          {TONES.map(t => (
-            <button
-              key={t}
-              onClick={() => setTone(t)}
-              className={`font-mono text-xs uppercase tracking-wider transition-colors border-b-2 pb-0.5 ${
-                tone === t ? 'text-primary border-accent' : 'text-muted border-transparent'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-
-        {/* Stock + generate */}
-        <div className="flex gap-2 items-end pt-2">
-          <div className="flex-1">
-            <div className="eyebrow mb-1">SYMBOL</div>
-            <div className="font-mono text-primary text-sm border-b border-line pb-1">{symbol}</div>
-          </div>
-          <button onClick={generate} disabled={loading} className="btn btn-primary">
-            {loading ? 'Generating…' : 'Generate →'}
-          </button>
-        </div>
-
-        {error && <p className="font-mono text-xs uppercase tracking-wider text-danger">› {error}</p>}
-
-        {post && (
-          <div className="relative">
-            <pre className="whitespace-pre-wrap text-xs text-primary bg-inset border border-line rounded-lg p-3 max-h-48 overflow-y-auto leading-relaxed font-sans">
-              {post}
-            </pre>
-            <button
-              onClick={copy}
-              className="absolute top-2 right-2 font-mono text-[10px] uppercase tracking-wider text-muted hover:text-primary transition-colors"
-            >
-              {copied ? '✓ COPIED' : 'COPY'}
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
 // ── Stock Chips ───────────────────────────────────────────────────────────
 
 function StockChips({ selected, onSelect, liveStocks, favorites, onToggleFavorite }) {
@@ -535,172 +266,6 @@ function StockChips({ selected, onSelect, liveStocks, favorites, onToggleFavorit
   )
 }
 
-// ── Stock Screener ────────────────────────────────────────────────────────
-
-function StockScreener({ liveStocks, onSelectSymbol }) {
-  const [selected,  setSelected]  = useState(new Set())
-  const [customSym, setCustomSym] = useState('')
-  const [status,    setStatus]    = useState('idle')
-  const [results,   setResults]   = useState([])
-  const [errors,    setErrors]    = useState([])
-
-  const priceMap = Object.fromEntries((liveStocks || []).map(s => [s.symbol, s]))
-
-  const toggle = sym => setSelected(prev => {
-    const n = new Set(prev)
-    n.has(sym) ? n.delete(sym) : n.add(sym)
-    return n
-  })
-
-  const addCustom = e => {
-    e.preventDefault()
-    const sym = customSym.trim().toUpperCase()
-    if (sym) { toggle(sym); setCustomSym('') }
-  }
-
-  const run = async () => {
-    if (!selected.size) return
-    setStatus('loading'); setResults([]); setErrors([])
-    try {
-      const data = await api.analyzeStockBatch([...selected])
-      setResults(data.results || [])
-      setErrors(data.errors  || [])
-      setStatus('done')
-    } catch { setStatus('error') }
-  }
-
-  return (
-    <div className="panel p-4 space-y-4">
-      <div className="flex items-baseline justify-between gap-4">
-        <div className="eyebrow text-primary">Multi-Stock Screener {selected.size > 0 && <span className="text-muted">· {selected.size}</span>}</div>
-        <div className="flex items-baseline gap-4">
-          <button onClick={() => setSelected(new Set(WATCHLIST))} className="btn-ghost text-xs">All</button>
-          <button onClick={() => setSelected(new Set())} className="btn-ghost text-xs">Clear</button>
-          <button
-            onClick={() => selected.size && window.dispatchEvent(new CustomEvent('psx:goto', {
-              detail: { page: 'deepdive', symbols: [...selected] },
-            }))}
-            disabled={!selected.size}
-            className="btn"
-            title="Open full deep-dive page for the selected stocks"
-          >
-            Deep Dive → {selected.size || ''}
-          </button>
-          <button onClick={run} disabled={!selected.size || status === 'loading'} className="btn btn-primary">
-            {status === 'loading' ? 'Screening…' : `Screen → ${selected.size || ''}`}
-          </button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {WATCHLIST.map(sym => {
-          const on   = selected.has(sym)
-          const live = priceMap[sym]
-          const up   = live ? live.change_pct >= 0 : true
-          return (
-            <button
-              key={sym}
-              onClick={() => toggle(sym)}
-              className={`font-mono text-xs uppercase tracking-wider transition-colors flex items-baseline gap-1.5 pb-1 border-b-2 ${
-                on ? 'text-primary border-accent' : 'text-muted border-transparent'
-              }`}
-            >
-              <span>{on ? '✓' : '·'}</span>
-              <span>{sym}</span>
-              {live && (
-                <span className={`num text-[10px] ${up ? 'text-up' : 'text-down'}`}>
-                  {up ? '+' : '−'}{Math.abs(live.change_pct ?? 0).toFixed(1)}
-                </span>
-              )}
-            </button>
-          )
-        })}
-      </div>
-
-      <form onSubmit={addCustom} className="flex gap-3 items-end">
-        <div className="flex-1">
-          <label className="field-label">Add symbol</label>
-          <input
-            value={customSym}
-            onChange={e => setCustomSym(e.target.value.toUpperCase())}
-            placeholder="e.g. UNITY, SNGP, MARI"
-            className="field"
-          />
-        </div>
-        <button type="submit" className="btn btn-primary">Add</button>
-      </form>
-
-      {status === 'loading' && (
-        <div className="space-y-1.5 animate-pulse pt-1">
-          {Array.from({ length: Math.min(selected.size, 6) }, (_, i) => (
-            <div key={i} className="h-8 bg-raised rounded" />
-          ))}
-          <p className="text-xs text-muted text-center pt-1 font-mono uppercase tracking-wider">
-            › Briefing {selected.size} symbols in parallel…
-          </p>
-        </div>
-      )}
-
-      {status === 'done' && results.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Symbol</th>
-                <th>Verdict</th>
-                <th className="text-right">Conf</th>
-                <th className="text-right">Entry</th>
-                <th className="text-right">T1</th>
-                <th className="text-right">SL</th>
-                <th>Horizon</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.map(r => {
-                const p = r.prediction
-                const tone = p.signal?.includes('BUY')  ? 'text-up' :
-                             p.signal?.includes('SELL') ? 'text-down' : 'text-warn'
-                return (
-                  <tr key={r.symbol} onClick={() => onSelectSymbol(r.symbol)} className="cursor-pointer">
-                    <td className="ticker">{r.symbol}</td>
-                    <td className={`font-semibold whitespace-nowrap ${tone}`}>{p.signal?.replace('_', ' ')}</td>
-                    <td className="text-right">
-                      <div className="flex items-baseline justify-end gap-2">
-                        <span className={tone}>{p.confidence}</span>
-                        <span className="text-muted">/100</span>
-                      </div>
-                    </td>
-                    <td className="text-right">{p.entry_low}–{p.entry_high}</td>
-                    <td className="text-right text-up">{p.target1}</td>
-                    <td className="text-right text-down">{p.stop_loss}</td>
-                    <td className="whitespace-nowrap text-secondary">{p.time_horizon}</td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {status === 'done' && errors.length > 0 && (
-        <p className="font-mono text-[10px] uppercase tracking-wider text-muted">
-          › No data: {errors.map(e => e.symbol).join(', ')}
-        </p>
-      )}
-
-      {status === 'error' && (
-        <p className="font-mono text-xs uppercase tracking-wider text-danger">
-          › Screening failed. Check API key &amp; server.
-        </p>
-      )}
-    </div>
-  )
-}
-
-// ══════════════════════════════════════════════════════════════════════════
-//   MAIN PAGE
-// ══════════════════════════════════════════════════════════════════════════
-
 export default function LiveMarketPage({ favorites, onToggleFavorite }) {
   const [symbol,       setSymbol]       = useState('OGDC')
   const [timeframe,    setTimeframe]    = useState('1M')
@@ -708,7 +273,6 @@ export default function LiveMarketPage({ favorites, onToggleFavorite }) {
   const [chartLoading, setChartLoading] = useState(false)
   const [chartError,   setChartError]   = useState('')
   const [liveStocks,   setLiveStocks]   = useState([])
-  const [screenerOpen, setScreenerOpen] = useState(false)
 
   useEffect(() => {
     const load = () => api.getLiveStocks().then(r => setLiveStocks(r.stocks || [])).catch(() => {})
@@ -743,7 +307,7 @@ export default function LiveMarketPage({ favorites, onToggleFavorite }) {
           {/* ── LEFT COLUMN ──────────────────────────────────── */}
           <div className="col-span-12 xl:col-span-8 space-y-5 min-w-0">
 
-            {/* Selector + timeframe + screener toggle */}
+            {/* Selector + timeframe */}
             <div className="space-y-4 anim-rise">
               <div className="flex items-end gap-6 flex-wrap">
                 <div className="flex-1 min-w-[280px]">
@@ -768,14 +332,8 @@ export default function LiveMarketPage({ favorites, onToggleFavorite }) {
                       ))}
                     </div>
                   </div>
-                  <button onClick={() => setScreenerOpen(o => !o)} className="btn">
-                    {screenerOpen ? 'Hide Screener' : 'Screener →'}
-                  </button>
                 </div>
               </div>
-              {screenerOpen && (
-                <StockScreener liveStocks={liveStocks} onSelectSymbol={sym => { setSymbol(sym); setScreenerOpen(false) }} />
-              )}
             </div>
 
             {/* ── HERO HEADLINE — the spotlight moment ─────── */}
@@ -881,9 +439,7 @@ export default function LiveMarketPage({ favorites, onToggleFavorite }) {
 
           {/* ── RIGHT COLUMN ─────────────────────────────────── */}
           <div className="col-span-12 xl:col-span-4 space-y-5">
-            <div className="anim-rise delay-2"><AIPredictions symbol={symbol} /></div>
-            <div className="anim-rise delay-3"><NewsFeed /></div>
-            <div className="anim-rise delay-4"><PostGenerator symbol={symbol} /></div>
+            <div className="anim-rise delay-2"><NewsFeed /></div>
           </div>
         </div>
       </div>
